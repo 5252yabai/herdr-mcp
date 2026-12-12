@@ -1,5 +1,8 @@
 import asyncio
+import json
 import secrets
+import subprocess
+import time
 from contextlib import asynccontextmanager
 
 import httpx
@@ -68,3 +71,107 @@ def test_only_the_configured_proxy_and_private_url_reach_mcp(config):
 def test_reject_unsafe_connector_secrets(config, token):
     with pytest.raises(ValueError):
         create_app(**dict(config, token=token))
+
+
+@pytest.fixture
+def isolated(config, tmp_path):
+    name = "voice-" + secrets.token_hex(6)
+    command = ["herdr", "--session", name]
+
+    def run(*args):
+        return subprocess.check_output(
+            [*command, *args], text=True, stderr=subprocess.DEVNULL
+        )
+
+    program = tmp_path / "codex"
+    subprocess.run(
+        ["cc", "-x", "c", "-", "-o", program],
+        check=True,
+        text=True,
+        input=r"""
+#include <stdio.h>
+int main(void) {
+    char line[4096];
+    int count=0;
+    setbuf(stdout, NULL); puts("agent online");
+    while (fgets(line,sizeof line,stdin)) printf("reply %d: %s",++count,line);
+}
+""",
+    )
+    process = subprocess.Popen([*command, "server"], stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(60):
+            try:
+                run("agent", "list")
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(0.05)
+
+        def start(alias, executable):
+            return json.loads(
+                run("agent", "start", alias, "--no-focus", "--", executable)
+            )["result"]["agent"]
+
+        agent = start("safe", program)
+        run(
+            "pane",
+            "report-agent",
+            agent["pane_id"],
+            "--source",
+            "fixture",
+            "--agent",
+            "codex",
+            "--state",
+            "idle",
+        )
+        start("hidden", "/bin/zsh")
+        config.update(session=name, agents={"wiki": agent["terminal_id"]})
+        for _ in range(40):
+            if "agent online" in run("agent", "read", "safe", "--source", "visible"):
+                break
+            time.sleep(0.025)
+        yield config
+    finally:
+        subprocess.run(["herdr", "session", "stop", name], check=True)
+        process.wait(timeout=5)
+        subprocess.run(["herdr", "session", "delete", name], check=True)
+
+
+def test_status_shows_only_permitted_aliases_and_no_working_directories(isolated):
+    async def check():
+        async with connect(isolated) as client:
+            result = await client.call_tool("home_status")
+            assert result.structuredContent == {
+                "machine": "home",
+                "agents": {"wiki": "idle"},
+            }
+
+    asyncio.run(check())
+
+
+def test_read_visible_reply_and_reject_unlisted_session(isolated):
+    async def check():
+        async with connect(isolated) as client:
+            denied = await client.call_tool("home_read", {"agent": "hidden"})
+            assert denied.isError
+            result = await client.call_tool("home_read", {"agent": "wiki"})
+            assert result.structuredContent == {
+                "agent": "wiki",
+                "screen": "agent online",
+            }
+
+    asyncio.run(check())
+
+
+def test_a_shell_cannot_be_read_even_if_its_terminal_is_configured(isolated):
+    command = ["herdr", "--session", isolated["session"]]
+    hidden = json.loads(subprocess.check_output(command + ["agent", "get", "hidden"]))[
+        "result"
+    ]["agent"]
+    isolated["agents"]["wiki"] = hidden["terminal_id"]
+
+    async def check():
+        async with connect(isolated) as client:
+            assert (await client.call_tool("home_read", {"agent": "wiki"})).isError
+
+    asyncio.run(check())
