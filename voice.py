@@ -116,21 +116,26 @@ def create_app(
             ).hexdigest()
             with lock, closing(sqlite3.connect(receipts)) as db:
                 db.execute(
-                    "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, digest TEXT, created INTEGER, delivery TEXT)"
+                    "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created INTEGER, delivery TEXT)"
                 )
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
-                    "SELECT id,digest,delivery FROM requests WHERE id=? OR (digest=? AND created>=unixepoch()-300) ORDER BY id=? DESC LIMIT 1",
+                    "SELECT receipt,digest,delivery,created FROM requests WHERE id=? OR (digest=? AND created>=unixepoch()-300) ORDER BY id=? DESC LIMIT 1",
                     (request_id, digest, request_id),
                 ).fetchone()
                 if previous:
                     if previous[1] != digest:
                         raise ValueError("Request ID already used")
+                    db.execute(
+                        "INSERT OR IGNORE INTO requests VALUES(?,?,?,?,?)",
+                        (request_id, previous[0], digest, previous[3], previous[2]),
+                    )
+                    db.commit()
                     return {"receipt": previous[0], "delivery": previous[2]}
                 info = target(agent, writing=True)
                 db.execute(
-                    "INSERT INTO requests VALUES (?,?,unixepoch(),'uncertain')",
-                    (request_id, digest),
+                    "INSERT INTO requests VALUES (?,?,?,unixepoch(),'uncertain')",
+                    (request_id, request_id, digest),
                 )
                 db.commit()
                 herdr("pane", "run", info["pane_id"], message)

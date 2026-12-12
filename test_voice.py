@@ -290,3 +290,24 @@ def test_retries_after_restart_never_submit_a_second_message(writable):
             assert "reply 2:" not in screen
 
     asyncio.run(check())
+
+
+def test_concurrent_retries_return_one_receipt(writable):
+    async def deliver(client, i):
+        result = await client.call_tool(
+            "home_send",
+            {"agent": "wiki", "message": "동시 요청", "request_id": f"id-{i}"},
+        )
+        return result.structuredContent["receipt"]
+
+    async def check():
+        async with connect(writable) as client:
+            ids = await asyncio.gather(*(deliver(client, i) for i in range(3)))
+            assert len(set(ids)) == 1
+            conflict = await client.call_tool(
+                "home_send",
+                {"agent": "wiki", "message": "다른 작업", "request_id": "id-1"},
+            )
+            assert conflict.isError
+
+    asyncio.run(check())
