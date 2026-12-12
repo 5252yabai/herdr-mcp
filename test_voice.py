@@ -175,3 +175,118 @@ def test_a_shell_cannot_be_read_even_if_its_terminal_is_configured(isolated):
             assert (await client.call_tool("home_read", {"agent": "wiki"})).isError
 
     asyncio.run(check())
+
+
+@pytest.fixture
+def writable(isolated, tmp_path):
+    return dict(isolated, writable=["wiki"], receipts=tmp_path / "requests.sqlite")
+
+
+def test_send_and_read_the_response_from_the_designated_agent(writable):
+    async def check():
+        async with connect(writable) as client:
+            result = await client.call_tool(
+                "home_send",
+                {
+                    "agent": "wiki",
+                    "message": "진행 상황 알려줘",
+                    "request_id": "trip-1",
+                },
+            )
+            assert result.structuredContent == {
+                "receipt": "trip-1",
+                "delivery": "submitted",
+            }
+            for _ in range(25):
+                screen = (
+                    await client.call_tool("home_read", {"agent": "wiki"})
+                ).structuredContent["screen"]
+                if "reply 1: 진행 상황 알려줘" in screen:
+                    return
+                await asyncio.sleep(0.05)
+            pytest.fail("No reply from agent")
+
+    asyncio.run(check())
+
+
+def test_no_input_when_agent_is_read_only_or_waiting_for_approval(writable):
+    async def check():
+        async with connect(writable) as client:
+            response = await client.call_tool(
+                "home_send", {"agent": "wiki", "message": "yes", "request_id": "drive"}
+            )
+            assert response.isError
+            assert (
+                "yes"
+                not in (
+                    await client.call_tool("home_read", {"agent": "wiki"})
+                ).structuredContent["screen"]
+            )
+
+    writable["writable"] = ["other"]
+    asyncio.run(check())
+    writable["writable"] = ["wiki"]
+    cmd = ["herdr", "--session", writable["session"]]
+    pane = json.loads(subprocess.check_output(cmd + ["agent", "get", "safe"]))[
+        "result"
+    ]["agent"]["pane_id"]
+    subprocess.run(
+        cmd
+        + [
+            "pane",
+            "report-agent",
+            pane,
+            "--source",
+            "fixture",
+            "--agent",
+            "codex",
+            "--state",
+            "blocked",
+        ],
+        check=True,
+    )
+    asyncio.run(check())
+
+
+def test_only_one_plain_message_can_be_submitted(writable):
+    async def check():
+        async with connect(writable) as client:
+            for message in [
+                "  ",
+                "yes\nnext",
+                " /exit",
+                "!command",
+                "\x1b[A",
+                "-h",
+                "a" * 1001,
+            ]:
+                result = await client.call_tool(
+                    "home_send",
+                    {"agent": "wiki", "message": message, "request_id": "one"},
+                )
+                assert result.isError, message
+
+    asyncio.run(check())
+
+
+def test_retries_after_restart_never_submit_a_second_message(writable):
+    async def check():
+        task = {"agent": "wiki", "message": "check", "request_id": "run-1"}
+        async with connect(writable) as client:
+            assert not (await client.call_tool("home_send", task)).isError
+        async with connect(writable) as client:
+            for rid in ["run-1", "run-2"]:
+                reply = await client.call_tool("home_send", dict(task, request_id=rid))
+                assert reply.structuredContent == {
+                    "receipt": "run-1",
+                    "delivery": "submitted",
+                }
+            assert (
+                await client.call_tool("home_send", dict(task, message="other"))
+            ).isError
+            screen = (
+                await client.call_tool("home_read", {"agent": "wiki"})
+            ).structuredContent["screen"]
+            assert "reply 2:" not in screen
+
+    asyncio.run(check())

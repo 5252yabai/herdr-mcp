@@ -1,20 +1,33 @@
+import hashlib
 import json
 import re
+import sqlite3
 import subprocess
+import threading
+from contextlib import closing
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 
-def create_app(*, machine, token, agents, public_host=None, session="default"):
+def create_app(
+    *,
+    machine,
+    token,
+    agents,
+    public_host=None,
+    session="default",
+    writable=(),
+    receipts=None,
+):
     def herdr(*args):
         cmd = ["herdr", "--session", session, *args]
         try:
-            return json.loads(
-                subprocess.check_output(
-                    cmd, text=True, timeout=4, stderr=subprocess.DEVNULL
-                )
-            )["result"]
+            output = subprocess.check_output(
+                cmd, text=True, timeout=4, stderr=subprocess.DEVNULL
+            )
+            if args[:2] != ("pane", "run"):
+                return json.loads(output)["result"]
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             raise ValueError("Herdr unavailable") from None
 
@@ -50,7 +63,7 @@ def create_app(*, machine, token, agents, public_host=None, session="default"):
             },
         }
 
-    def target(agent):
+    def target(agent, writing=False):
         info = available().get(agent)
         if info is None:
             raise ValueError("Agent not available")
@@ -64,6 +77,14 @@ def create_app(*, machine, token, agents, public_host=None, session="default"):
             or foreground[0]["name"] != info["agent"]
         ):
             raise ValueError("Expected a foreground coding agent")
+        if writing and (
+            agent not in writable
+            or info["agent_status"] != "idle"
+            or foreground[0]["pid"] != process["shell_pid"]
+        ):
+            raise ValueError(
+                "Only an idle, dedicated, write-enabled agent can receive messages"
+            )
         return info
 
     @server.tool(name=f"{machine}_read")
@@ -72,5 +93,51 @@ def create_app(*, machine, token, agents, public_host=None, session="default"):
         tid = target(agent)["terminal_id"]
         screen = herdr("agent", "read", tid, "--source", "visible")["read"]["text"]
         return {"agent": agent, "screen": screen.strip()[-2000:]}
+
+    if writable:
+        lock = threading.Lock()
+
+        @server.tool(name=f"{machine}_send")
+        def send(agent: str, message: str, request_id: str) -> dict[str, object]:
+            """Submit one plain message only upon explicit request. Reuse request_id on retries. Read the screen later."""
+            if (
+                not message.isprintable()
+                or not message.strip()
+                or message.lstrip().startswith(("/", "!", "-"))
+                or len(message) > 1000
+            ):
+                raise ValueError("Use one plain message up to 1000 characters")
+            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", request_id):
+                raise ValueError("Use a short ASCII request ID")
+            if agent not in writable or agent not in agents:
+                raise ValueError("Not writable")
+            digest = hashlib.sha256(
+                json.dumps([agents[agent], message.strip()]).encode()
+            ).hexdigest()
+            with lock, closing(sqlite3.connect(receipts)) as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, digest TEXT, created INTEGER, delivery TEXT)"
+                )
+                db.execute("BEGIN IMMEDIATE")
+                previous = db.execute(
+                    "SELECT id,digest,delivery FROM requests WHERE id=? OR (digest=? AND created>=unixepoch()-300) ORDER BY id=? DESC LIMIT 1",
+                    (request_id, digest, request_id),
+                ).fetchone()
+                if previous:
+                    if previous[1] != digest:
+                        raise ValueError("Request ID already used")
+                    return {"receipt": previous[0], "delivery": previous[2]}
+                info = target(agent, writing=True)
+                db.execute(
+                    "INSERT INTO requests VALUES (?,?,unixepoch(),'uncertain')",
+                    (request_id, digest),
+                )
+                db.commit()
+                herdr("pane", "run", info["pane_id"], message)
+                db.execute(
+                    "UPDATE requests SET delivery='submitted' WHERE id=?", (request_id,)
+                )
+                db.commit()
+                return {"receipt": request_id, "delivery": "submitted"}
 
     return server.streamable_http_app()
