@@ -1,6 +1,9 @@
 import asyncio
 import json
+import os
 import secrets
+import shlex
+import shutil
 import subprocess
 import time
 from contextlib import asynccontextmanager
@@ -34,18 +37,19 @@ async def connect(config):
 
 
 @pytest.mark.parametrize("machine", ["home", "work"])
-def test_each_mac_offers_its_own_status_without_exposing_other_sessions(
-    config, machine
-):
+def test_허용한_세션이_없으면_맥별로_빈_목록을_반환한다(config, machine):
     async def check():
         async with connect(dict(config, machine=machine)) as client:
+            assert machine + "_send" not in {
+                t.name for t in (await client.list_tools()).tools
+            }
             result = await client.call_tool(machine + "_status")
             assert result.structuredContent == {"machine": machine, "agents": {}}
 
     asyncio.run(check())
 
 
-def test_only_the_configured_proxy_and_private_url_reach_mcp(config):
+def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회한다(config):
     async def check():
         app = create_app(**config, public_host="home.example.org")
         async with (
@@ -67,8 +71,8 @@ def test_only_the_configured_proxy_and_private_url_reach_mcp(config):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("token", ["", "changeme", "{anything:path}"])
-def test_reject_unsafe_connector_secrets(config, token):
+@pytest.mark.parametrize("token", ["", "changeme", "a" * 43 + "{anything:path}"])
+def test_안전하지_않은_비밀키로는_시작할_수_없다(config, token):
     with pytest.raises(ValueError):
         create_app(**dict(config, token=token))
 
@@ -137,7 +141,7 @@ int main(void) {
         subprocess.run(["herdr", "session", "delete", name], check=True)
 
 
-def test_status_shows_only_permitted_aliases_and_no_working_directories(isolated):
+def test_상태에는_허용한_별칭과_상태만_표시된다(isolated):
     async def check():
         async with connect(isolated) as client:
             result = await client.call_tool("home_status")
@@ -149,7 +153,7 @@ def test_status_shows_only_permitted_aliases_and_no_working_directories(isolated
     asyncio.run(check())
 
 
-def test_read_visible_reply_and_reject_unlisted_session(isolated):
+def test_허용한_세션의_화면만_읽을_수_있다(isolated):
     async def check():
         async with connect(isolated) as client:
             denied = await client.call_tool("home_read", {"agent": "hidden"})
@@ -163,7 +167,7 @@ def test_read_visible_reply_and_reject_unlisted_session(isolated):
     asyncio.run(check())
 
 
-def test_a_shell_cannot_be_read_even_if_its_terminal_is_configured(isolated):
+def test_등록한_터미널이라도_셸_화면은_읽을_수_없다(isolated):
     command = ["herdr", "--session", isolated["session"]]
     hidden = json.loads(subprocess.check_output(command + ["agent", "get", "hidden"]))[
         "result"
@@ -182,34 +186,41 @@ def writable(isolated, tmp_path):
     return dict(isolated, writable=["wiki"], receipts=tmp_path / "requests.sqlite")
 
 
-def test_send_and_read_the_response_from_the_designated_agent(writable):
+async def expect_reply(client, machine, reply):
+    for _ in range(40):
+        result = await client.call_tool(machine + "_read", {"agent": "wiki"})
+        if reply in result.structuredContent["screen"].replace("\n", ""):
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail(f"Missing {reply!r} on screen: {result.structuredContent!r}")
+
+
+@pytest.mark.parametrize("machine", ["home", "work"])
+def test_지정한_에이전트에게_메시지를_보내고_답변을_읽는다(writable, machine):
     async def check():
-        async with connect(writable) as client:
+        async with connect(dict(writable, machine=machine)) as client:
             result = await client.call_tool(
-                "home_send",
-                {
-                    "agent": "wiki",
-                    "message": "진행 상황 알려줘",
-                    "request_id": "trip-1",
-                },
+                machine + "_send",
+                {"agent": "wiki", "message": "안녕", "request_id": "trip-1"},
             )
             assert result.structuredContent == {
                 "receipt": "trip-1",
                 "delivery": "submitted",
             }
-            for _ in range(25):
-                screen = (
-                    await client.call_tool("home_read", {"agent": "wiki"})
-                ).structuredContent["screen"]
-                if "reply 1: 진행 상황 알려줘" in screen:
-                    return
-                await asyncio.sleep(0.05)
-            pytest.fail("No reply from agent")
+            await expect_reply(client, machine, "reply 1: 안녕")
 
     asyncio.run(check())
 
 
-def test_no_input_when_agent_is_read_only_or_waiting_for_approval(writable):
+async def expect_next_message_is_second(client):
+    result = await client.call_tool(
+        "home_send", {"agent": "wiki", "message": "next", "request_id": "next"}
+    )
+    assert not result.isError
+    await expect_reply(client, "home", "reply 2: next")
+
+
+def test_읽기_전용이거나_승인_대기_중인_에이전트에게는_입력할_수_없다(writable):
     async def check():
         async with connect(writable) as client:
             response = await client.call_tool(
@@ -223,6 +234,7 @@ def test_no_input_when_agent_is_read_only_or_waiting_for_approval(writable):
                 ).structuredContent["screen"]
             )
 
+    writable["agents"]["other"] = "term_absent"
     writable["writable"] = ["other"]
     asyncio.run(check())
     writable["writable"] = ["wiki"]
@@ -248,7 +260,7 @@ def test_no_input_when_agent_is_read_only_or_waiting_for_approval(writable):
     asyncio.run(check())
 
 
-def test_only_one_plain_message_can_be_submitted(writable):
+def test_빈_입력과_여러_줄_명령문_제어문자_천자_초과_메시지를_거절한다(writable):
     async def check():
         async with connect(writable) as client:
             for message in [
@@ -269,7 +281,7 @@ def test_only_one_plain_message_can_be_submitted(writable):
     asyncio.run(check())
 
 
-def test_retries_after_restart_never_submit_a_second_message(writable):
+def test_재시작_후_재시도해도_최초_영수증을_반환하고_한_번만_입력한다(writable):
     async def check():
         task = {"agent": "wiki", "message": "check", "request_id": "run-1"}
         async with connect(writable) as client:
@@ -284,15 +296,12 @@ def test_retries_after_restart_never_submit_a_second_message(writable):
             assert (
                 await client.call_tool("home_send", dict(task, message="other"))
             ).isError
-            screen = (
-                await client.call_tool("home_read", {"agent": "wiki"})
-            ).structuredContent["screen"]
-            assert "reply 2:" not in screen
+            await expect_next_message_is_second(client)
 
     asyncio.run(check())
 
 
-def test_concurrent_retries_return_one_receipt(writable):
+def test_동시에_재시도해도_영수증과_실제_입력은_하나다(writable):
     async def deliver(client, i):
         result = await client.call_tool(
             "home_send",
@@ -309,5 +318,69 @@ def test_concurrent_retries_return_one_receipt(writable):
                 {"agent": "wiki", "message": "다른 작업", "request_id": "id-1"},
             )
             assert conflict.isError
+            await expect_next_message_is_second(client)
+
+    asyncio.run(check())
+
+
+def test_전송_도중_연결이_끊기면_첫_응답부터_전달_여부가_불확실하다(
+    writable, tmp_path, monkeypatch
+):
+    cli = tmp_path / "herdr"
+    cli.write_text(f"""#!/bin/sh
+if [ "$3 $4" = 'pane run' ]; then exit 1; fi
+exec {shlex.quote(shutil.which("herdr"))} "$@"
+""")
+    cli.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+
+    async def check():
+        async with connect(writable) as client:
+            for _ in range(2):
+                result = await client.call_tool(
+                    "home_send",
+                    {"agent": "wiki", "message": "test", "request_id": "retry"},
+                )
+                assert result.structuredContent == {
+                    "receipt": "retry",
+                    "delivery": "uncertain",
+                }
+
+    asyncio.run(check())
+
+
+def test_전송이_지연되어도_상태를_조회할_수_있다(writable, tmp_path, monkeypatch):
+    cli = tmp_path / "herdr"
+    marker = tmp_path / "waiting"
+    cli.write_text(f"""#!/bin/sh
+if [ "$3 $4" = 'pane run' ]; then
+    touch {shlex.quote(str(marker))}
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        if [ ! -e {shlex.quote(str(marker))} ]; then break; fi
+        sleep 0.1
+    done
+fi
+exec {shlex.quote(shutil.which("herdr"))} "$@"
+""")
+    cli.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+
+    async def check():
+        async with connect(writable) as client:
+            pending = asyncio.create_task(
+                client.call_tool(
+                    "home_send",
+                    {"agent": "wiki", "message": "test", "request_id": "delayed"},
+                )
+            )
+            for _ in range(100):
+                if marker.exists():
+                    break
+                await asyncio.sleep(0.02)
+            result = await client.call_tool("home_status")
+            assert result.structuredContent["machine"] == "home"
+            marker.unlink()
+            assert not pending.done()
+            assert not (await pending).isError
 
     asyncio.run(check())

@@ -17,19 +17,19 @@ python3 -m venv .venv
 
 이미 저장소가 있으면 복제는 건너뛴다. **회사 맥에서는 마지막 줄만 `init work`로 바꾼다.** 초기화는 맥마다 한 번만 실행한다. 설정과 별도의 무작위 비밀키는 `~/.config/herdr-voice-mcp/`에 저장된다. 처음에는 허용한 세션이 없고 쓰기 도구도 없다.
 
-## 2. 공개할 세션 지정
+## 2. 빈 허용 목록으로 시작
 
 ```sh
 herdr agent list
 ```
 
-허용할 Codex 또는 Claude의 `terminal_id`만 골라 `~/.config/herdr-voice-mcp/config.json`에 별칭으로 등록한다. 아래는 개인 맥 예시다. 회사 맥은 machine을 work로 유지한다. 이름 있는 Herdr 서버를 쓰면 session에 해당 이름을 설정하고 조회할 때도 `herdr --session 이름 agent list`를 쓴다.
+처음에는 `~/.config/herdr-voice-mcp/config.json`의 agents를 비워 둔다. 3단계에서 두 맥을 구별한 뒤 허용할 Codex 또는 Claude의 `terminal_id`만 별칭으로 등록한다. 아래는 개인 맥 예시다. 회사 맥은 machine을 work로 유지한다. 이름 있는 Herdr 서버를 쓰면 session에 해당 이름을 설정하고 조회할 때도 `herdr --session 이름 agent list`를 쓴다.
 
 ```json
 {
   "machine": "home",
   "session": "default",
-  "agents": {"wiki": "term_REPLACE_ME"},
+  "agents": {},
   "writable": [],
   "public_host": null
 }
@@ -51,7 +51,7 @@ URL을 가진 사람은 허용된 화면을 읽고 쓰기 권한이 있으면 �
 1. 각 맥에서 전용 HTTPS 호스트를 정한다. 예를 들어 Tailscale 사용 시 `tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'`로 그 맥의 DNS 이름을 확인한다. 설정의 public_host를 해당 호스트명으로 바꾼다. 프로토콜과 경로는 제외한다.
 2. `.venv/bin/python mac.py install`로 반영한다. `tailscale funnel status`와 `tailscale serve status`로 기존 443 포트 구성이 없는지 확인한다. 공개 허용 후에만 [Funnel](https://tailscale.com/kb/1223/funnel)로 `tailscale funnel --bg 8040`을 실행한다. 이 명령은 인터넷에서 해당 서버에 접근할 수 있게 한다. 다른 터널을 쓰면 경로와 Host를 보존해 루프백 주소로 전달한다.
 3. `.venv/bin/python mac.py url | pbcopy`로 개인 URL을 복사한다. [Grok Connectors](https://grok.com/connectors)에서 New Connector → Custom으로 추가한다. 별도 로그인 칸은 비워 둔다. 등록 후 `pbcopy < /dev/null`로 클립보드를 비운다. 두 번째 맥에서도 해당 맥의 URL로 반복한다.
-4. 처음에는 agents를 비워 두고 Grok 앱에서 “home_status와 work_status를 따로 호출해 각각의 machine 값을 알려줘”라고 요청한다. 같은 계정으로 로그인한 차량에서도 정차 상태에서 반복한다. 이후 허용한 세션만 추가하고 “개인 맥 wiki의 최근 답변을 요약해 줘”로 확인한다. 실패하면 앱에서 먼저 도구가 보이는지, 설정의 호스트명, 터널, 로컬 로그 `~/.config/herdr-voice-mcp/server.log`를 확인한다.
+4. 처음에는 agents를 비워 두고 Grok 앱에서 “home_status와 work_status를 따로 호출해 각각의 machine 값을 알려줘”라고 요청한다. 같은 계정으로 로그인한 차량에서도 정차 상태에서 반복한다. 이후 `"agents": {"wiki": "term_REPLACE_ME"}`처럼 실제 터미널 ID를 지정해 서버를 재시작하고 “개인 맥 wiki의 최근 답변을 요약해 줘”로 확인한다. 실패하면 앱에서 먼저 도구가 보이는지, 설정의 호스트명, 터널, 로컬 로그 `~/.config/herdr-voice-mcp/server.log`를 확인한다.
 
 ## 4. 메시지 전송은 별도 선택
 
@@ -60,6 +60,8 @@ URL을 가진 사람은 허용된 화면을 읽고 쓰기 권한이 있으면 �
 ```sh
 herdr agent start voice-wiki --cwd "$PWD" --no-focus -- codex
 ```
+
+이름 있는 서버라면 `herdr --session 이름 agent start voice-wiki --cwd "$PWD" --no-focus -- codex`를 사용한다.
 
 해당 세션에 직접 입력 중인 내용이 없고 에이전트가 대기 중일 때만 사용한다. 에이전트 권한을 최소화하고 승인 절차를 유지한다. 에이전트가 처리하는 자연어 자체가 파일 변경과 외부 작업을 일으킬 수 있다. `"writable": ["wiki"]`로 바꾸고 서버를 재시작한다. 필요하면 Grok에서 도구 목록도 새로 불러온다.
 
@@ -79,7 +81,7 @@ submitted는 터미널 입력까지 진행했다는 뜻이다. 완료나 에이�
 
 - 전용 Funnel을 사용했다면 `tailscale funnel --https=443 off`로 해당 공개를 먼저 중단하고 상태를 확인한다. Grok의 커넥터도 삭제한다.
 - 자동 시작 해제는 `launchctl bootout "gui/$(id -u)/local.herdr-voice-mcp"` 후 `rm ~/Library/LaunchAgents/local.herdr-voice-mcp.plist`로 한다.
-- 키 유출 시 공개를 중단하고 `.venv/bin/python mac.py rotate` 후 서버를 재시작하고 새 URL을 등록한다.
+- 키 유출 시 공개를 중단하고 기존 프로세스를 먼저 종료한다. `.venv/bin/python mac.py rotate`는 파일만 교체하므로 재시작 전의 프로세스는 예전 URL을 계속 허용한다. 다시 설치한 뒤 새 URL을 등록한다.
 - 갱신은 저장소에서 `git pull --ff-only` 후 의존성을 다시 설치하고 서버를 재시작한다.
 
 ## 개발 검증
