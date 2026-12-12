@@ -384,3 +384,86 @@ exec {shlex.quote(shutil.which("herdr"))} "$@"
             assert not (await pending).isError
 
     asyncio.run(check())
+
+
+def test_같은_문장도_오분이_지나면_새_요청으로_보낼_수_있다(writable, monkeypatch):
+    async def check():
+        async with connect(writable) as client:
+
+            async def submit(key, now):
+                with monkeypatch.context() as clock:
+                    clock.setattr(time, "time", lambda: now)
+                    result = await client.call_tool(
+                        "home_send",
+                        {"agent": "wiki", "message": "check", "request_id": key},
+                    )
+                    return result.structuredContent["receipt"]
+
+            assert await submit("initial", 1000) == "initial"
+            assert await submit("before", 1299) == "initial"
+            assert await submit("after", 1300) == "after"
+            assert await submit("initial", 1601) == "initial"
+
+    asyncio.run(check())
+
+
+def test_잘못된_요청_번호로는_입력하지_않는다(writable):
+    async def check():
+        async with connect(writable) as client:
+            for invalid in ["", "id/1", "a" * 65]:
+                response = await client.call_tool(
+                    "home_send",
+                    {"agent": "wiki", "message": "test", "request_id": invalid},
+                )
+                assert response.isError
+            valid = "a" * 64
+            result = await client.call_tool(
+                "home_send", {"agent": "wiki", "message": "test", "request_id": valid}
+            )
+            assert result.structuredContent["receipt"] == valid
+            await expect_reply(client, "home", "reply 1: test")
+
+    asyncio.run(check())
+
+
+@pytest.fixture
+def shared_shell(writable, tmp_path, monkeypatch):
+    cli = tmp_path / "herdr"
+    process = {
+        "shell_pid": 120,
+        "foreground_processes": [{"name": "codex", "pid": 456}],
+    }
+    screen = {"text": "older" + "x" * 1999 + "끝"}
+    cli.write_text(f"""#!/bin/sh
+case "$3 $4" in
+    "pane process-info") echo '{json.dumps({"result": {"process_info": process}})}';;
+    "agent read") echo '{json.dumps({"result": {"read": screen}}, ensure_ascii=False)}';;
+    *) exec {shlex.quote(shutil.which("herdr"))} "$@";;
+esac
+""")
+    cli.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    return writable
+
+
+def test_화면은_마지막_이천_글자까지만_공유한다(shared_shell):
+    async def check():
+        async with connect(shared_shell) as client:
+            result = await client.call_tool("home_read", {"agent": "wiki"})
+            assert result.structuredContent["screen"] == "x" * 1999 + "끝"
+
+    asyncio.run(check())
+
+
+def test_셸에서_실행한_에이전트는_쓰기_허용_목록에_있어도_입력을_받지_않는다(
+    shared_shell,
+):
+    async def check():
+        async with connect(shared_shell) as client:
+            result = await client.call_tool(
+                "home_send",
+                {"agent": "wiki", "message": "test", "request_id": "unsafe"},
+            )
+            assert result.isError
+
+    asyncio.run(check())

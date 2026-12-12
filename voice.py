@@ -5,6 +5,7 @@ import re
 import sqlite3
 import subprocess
 import threading
+import time
 from contextlib import closing
 from functools import wraps
 
@@ -129,12 +130,13 @@ def create_app(
             ).hexdigest()
             with lock, closing(sqlite3.connect(receipts)) as db:
                 db.execute(
-                    "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created INTEGER, delivery TEXT)"
+                    "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT)"
                 )
                 db.execute("BEGIN IMMEDIATE")
+                now = time.time()
                 previous = db.execute(
-                    "SELECT receipt,digest,delivery,created FROM requests WHERE id=? OR (digest=? AND created>=unixepoch()-300) ORDER BY id=? DESC LIMIT 1",
-                    (request_id, digest, request_id),
+                    "SELECT receipt,digest,delivery,created FROM requests WHERE id=? OR (digest=? AND created>?) ORDER BY id=? DESC LIMIT 1",
+                    (request_id, digest, now - 300, request_id),
                 ).fetchone()
                 if previous:
                     if previous[1] != digest:
@@ -147,8 +149,8 @@ def create_app(
                     return {"receipt": previous[0], "delivery": previous[2]}
                 info = target(agent, writing=True)
                 db.execute(
-                    "INSERT INTO requests VALUES (?,?,?,unixepoch(),'uncertain')",
-                    (request_id, request_id, digest),
+                    "INSERT INTO requests VALUES (?,?,?,?,'uncertain')",
+                    (request_id, request_id, digest, now),
                 )
                 db.commit()
                 try:
