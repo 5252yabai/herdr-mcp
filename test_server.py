@@ -504,11 +504,12 @@ def shared_shell(writable, tmp_path, monkeypatch):
         "shell_pid": 120,
         "foreground_processes": [{"name": "codex", "pid": 456}],
     }
-    screen = {"text": "older" + "x" * 1999 + "끝"}
+    screen = "older" + "x" * 1999 + "끝"
     cli.write_text(f"""#!/bin/sh
 case "$3 $4" in
     "pane process-info") echo '{json.dumps({"result": {"process_info": process}})}';;
-    "agent read") echo '{json.dumps({"result": {"read": screen}}, ensure_ascii=False)}';;
+    "agent read") exit 1;;
+    "pane read") echo '{screen}';;
     *) exec {shlex.quote(shutil.which("herdr"))} "$@";;
 esac
 """)
@@ -644,7 +645,7 @@ def test_화면을_읽는_동안_전경_프로세스가_바뀌면_내용을_반�
         tmp_path,
         monkeypatch,
         f"""
-"agent read") touch {marker};;
+"pane read") touch {marker};;
 "pane process-info")
     if test -e {marker}; then
         echo '{{"result":{{"process_info":{{"foreground_processes":[{{"pid":-1,"name":"codex"}}]}}}}}}'
@@ -680,7 +681,7 @@ def test_자동_별칭이_충돌하면_임의로_화면을_선택하지_않는�
         f"""
 "agent list") echo '{listing}'; exit 0;;
 "pane process-info") echo '{{"result":{{"process_info":{{"foreground_processes":[{{"pid":123,"name":"codex"}}]}}}}}}'; exit 0;;
-"agent read") echo '{{"result":{{"read":{{"text":"sensitive"}}}}}}'; exit 0;;
+"pane read") echo sensitive; exit 0;;
 """,
     )
 
@@ -798,7 +799,7 @@ def test_등록된_셸도_목록에서_숨기고_읽기와_전송을_차단한�
 "agent explain") echo '{{"agent":"zsh","manifest_source":"local"}}'; exit 0;;
 "agent list") echo '{json.dumps({"result": {"agents": [info]}})}'; exit 0;;
 "pane process-info") echo '{json.dumps({"result": {"process_info": proc}})}'; exit 0;;
-"agent read") echo '{{"result":{{"read":{{"text":"private"}}}}}}'; exit 0;;
+"pane read") echo private; exit 0;;
 "pane run") exit 0;;
 """,
     )
