@@ -502,3 +502,35 @@ def test_자동_검색한_화면은_읽어도_명시적으로_등록한_전용_�
             assert denied.isError
 
     asyncio.run(check())
+
+
+def test_자동_검색은_셸로_돌아간_세션을_에이전트로_잘못_표시하지_않는다(isolated):
+    def command(*args):
+        return subprocess.check_output(
+            ["herdr", "--session", isolated["session"], *args]
+        )
+
+    shell = json.loads(command("agent", "get", "hidden"))["result"]["agent"]
+    command(
+        "pane",
+        "report-agent",
+        shell["pane_id"],
+        "--source",
+        "fixture",
+        "--agent",
+        "codex",
+        "--state",
+        "idle",
+    )
+
+    async def check():
+        async with connect(dict(isolated, discovery="read")) as client:
+            result = await client.call_tool("home_status")
+            assert result.structuredContent["agents"] == {"wiki": "idle"}
+
+    asyncio.run(check())
+
+
+def test_잘못된_자동_검색_설정은_서버_시작_전에_거절한다(config):
+    with pytest.raises(ValueError):
+        create_app(**config, discovery="true")

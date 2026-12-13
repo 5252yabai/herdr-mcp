@@ -77,6 +77,7 @@ def main():
         config = {
             "machine": args.machine,
             "session": "default",
+            "discovery": "off",
             "agents": {},
             "writable": [],
             "public_host": None,
