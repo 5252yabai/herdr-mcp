@@ -13,7 +13,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from voice import create_app
+from server import create_app
 
 
 @pytest.fixture
@@ -79,7 +79,7 @@ def test_안전하지_않은_비밀키로는_시작할_수_없다(config, token)
 
 @pytest.fixture
 def isolated(config, tmp_path):
-    name = "voice-" + secrets.token_hex(6)
+    name = "mcp-" + secrets.token_hex(6)
     command = ["herdr", "--session", name]
 
     def run(*args):

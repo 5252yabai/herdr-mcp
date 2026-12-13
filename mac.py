@@ -11,11 +11,11 @@ from pathlib import Path
 
 import uvicorn
 
-from voice import create_app
+from server import create_app
 
-directory = Path.home() / ".config" / "herdr-voice-mcp"
+directory = Path.home() / ".config" / "herdr-mcp"
 settings = directory / "config.json"
-label = "local.herdr-voice-mcp"
+label = "local.herdr-mcp"
 plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
