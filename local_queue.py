@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import threading
 from uuid import UUID
@@ -32,18 +33,25 @@ def create_queue_app(*, machine, token, threads, receipts):
             raise ValueError("Unknown conversation")
         thread = threads[agent]
 
-        def submit():
-            subprocess.run(
-                ["codex", "queue", "--thread", thread, "--message", message],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=10,
-            )
-            return "queued"
+        def prepare():
+            executable = shutil.which("codex")
+            if not executable:
+                raise RuntimeError("Codex is unavailable")
 
-        return deliver_once(thread, message, request_id, receipts, lock, lambda: submit)
+            def submit():
+                subprocess.run(
+                    [executable, "queue", "--thread", thread, "--message", message],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=10,
+                )
+                return "queued"
+
+            return submit
+
+        return deliver_once(thread, message, request_id, receipts, lock, prepare)
 
     return server.streamable_http_app()
 
@@ -57,6 +65,13 @@ def main():
     if not settings.is_file():
         raise SystemExit(f"Register conversation aliases in {settings} first")
     key = directory / "local-queue.secret"
+    if args.action == "install":
+        subprocess.run(
+            ["codex", "queue", "--help"],
+            check=True,
+            timeout=10,
+            stdout=subprocess.DEVNULL,
+        )
     if args.action == "install" and not key.exists():
         with key.open("x") as file:
             file.write(secrets.token_urlsafe(32))

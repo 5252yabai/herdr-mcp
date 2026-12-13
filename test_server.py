@@ -398,8 +398,9 @@ def test_전송_도중_연결이_끊기면_첫_응답부터_전달_여부가_불
     writable, tmp_path, monkeypatch
 ):
     cli = tmp_path / "herdr"
+    attempts = tmp_path / "attempts"
     cli.write_text(f"""#!/bin/sh
-if [ "$3 $4" = 'pane run' ]; then exit 1; fi
+if [ "$3 $4" = 'pane run' ]; then echo attempt >> {shlex.quote(str(attempts))}; exit 1; fi
 exec {shlex.quote(shutil.which("herdr"))} "$@"
 """)
     cli.chmod(0o700)
@@ -418,6 +419,7 @@ exec {shlex.quote(shutil.which("herdr"))} "$@"
                 }
 
     asyncio.run(check())
+    assert attempts.read_text().splitlines() == ["attempt"]
 
 
 def test_전송이_지연되어도_상태를_조회할_수_있다(writable, tmp_path, monkeypatch):
@@ -879,26 +881,40 @@ def test_실행한_스크립트가_Herdr의_판별과_일치할_때만_목록에
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("blocked", [False, True])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {"visible_blocker": True},
+        {"state": "blocked"},
+        {"visible_idle": False},
+        {"visible_working": True},
+    ],
+)
 def test_완료된_세션은_다시_입력을_기다릴_때만_전송할_수_있다(
-    writable, tmp_path, monkeypatch, blocked
+    writable, tmp_path, monkeypatch, changes
 ):
     command = ["herdr", "--session", writable["session"], "agent", "list"]
     listing = json.loads(subprocess.check_output(command))
-    for agent in listing["result"]["agents"]:
-        agent["agent_status"] = "done"
+    agent = next(
+        a
+        for a in listing["result"]["agents"]
+        if a["terminal_id"] == writable["agents"]["wiki"]
+    )
+    agent["agent_status"] = "done"
     state = {
         "state": "idle",
         "visible_idle": True,
-        "visible_blocker": blocked,
+        "visible_blocker": False,
         "visible_working": False,
+        **changes,
     }
     simulate_herdr(
         tmp_path,
         monkeypatch,
         f"""
 "agent list") echo '{json.dumps(listing)}'; exit 0;;
-"agent explain") if test "$5" != "--file"; then echo '{json.dumps(state)}'; exit 0; fi;;
+"agent explain") if test "$5" = "{agent["pane_id"]}"; then echo '{json.dumps(state)}'; exit 0; fi;;
 """,
     )
 
@@ -907,8 +923,8 @@ def test_완료된_세션은_다시_입력을_기다릴_때만_전송할_수_있
             result = await client.call_tool(
                 "send", {"agent": "wiki", "message": "next", "request_id": "after"}
             )
-            assert result.isError == blocked
-            if not blocked:
+            assert result.isError == bool(changes)
+            if not changes:
                 await expect_reply(client, "reply 1: next")
 
     asyncio.run(check())
@@ -991,5 +1007,33 @@ def test_로컬_예약은_외부_호스트와_기본_서버의_인증키를_거�
             assert (await probe("external.example.org", key)).status_code >= 400
             assert (await probe("127.0.0.1:8041", config["token"])).status_code == 404
             assert (await probe("127.0.0.1:8041", key)).status_code == 200
+
+    asyncio.run(check())
+
+
+def test_Codex가_없어_시작하지_못한_예약은_설치_후_같은_번호로_재시도할_수_있다(
+    tmp_path, monkeypatch
+):
+    from local_queue import create_queue_app
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    local = {
+        "machine": "local-codex",
+        "token": secrets.token_urlsafe(32),
+        "threads": {"wiki": "01901234-5678-789a-abcd-000000000123"},
+        "receipts": tmp_path / "local.sqlite",
+    }
+
+    async def check():
+        async with connect(local, create_queue_app) as client:
+            task = {"agent": "wiki", "message": "요약해 줘", "request_id": "retry"}
+            assert (await client.call_tool("codex_queue", task)).isError
+            cli = tmp_path / "codex"
+            cli.write_text("#!/bin/sh\nexit 0\n")
+            cli.chmod(0o700)
+            assert (await client.call_tool("codex_queue", task)).structuredContent == {
+                "receipt": "retry",
+                "delivery": "queued",
+            }
 
     asyncio.run(check())
