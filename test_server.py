@@ -1130,3 +1130,150 @@ printf '%s\\n' "$@" >> {shlex.quote(str(record))}
             ] == "agent online"
 
     asyncio.run(check())
+
+
+def test_로컬_Claude는_프로세스와_대화가_일치할_때만_Herdr에_전송한다(
+    config, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    thread = str(uuid4())
+    session_dir = tmp_path / ".claude/sessions"
+    session_dir.mkdir(parents=True)
+    state = session_dir / "12.json"
+    state.write_text(json.dumps({"pid": 12, "sessionId": thread}))
+    info = {
+        "agent": "claude",
+        "agent_session": {
+            "agent": "claude",
+            "kind": "id",
+            "source": "herdr:claude",
+            "value": thread,
+        },
+        "agent_status": "done",
+        "pane_id": "w4:p3",
+        "terminal_id": "term_abc",
+    }
+    process = {
+        "shell_pid": 1,
+        "foreground_process_group_id": 11,
+        "foreground_processes": [
+            {"pid": 13, "name": "node"},
+            {"pid": 12, "name": "claude.exe", "argv0": "claude"},
+            {"pid": 11, "name": "volta-shim", "argv0": "claude"},
+        ],
+    }
+    output = tmp_path / "submitted"
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") echo '{json.dumps({"result": {"agents": [info]}})}'; exit 0;;
+"agent get") echo '{json.dumps({"result": {"agent": info}})}'; exit 0;;
+"pane process-info") echo '{json.dumps({"result": {"process_info": process}})}'; exit 0;;
+"agent explain") echo '{{"agent":"claude","state":"idle","visible_idle":true,"visible_blocker":false,"visible_working":false,"manifest_source":"local"}}'; exit 0;;
+"agent prompt") printf '%s\\n' "$5" "$6" >> {shlex.quote(str(output))}; echo '{{"result":{{"type":"agent_prompted"}}}}'; exit 0;;
+"pane run") echo unsafe >> {shlex.quote(str(output))}; exit 1;;
+""",
+    )
+    settings = dict(
+        config,
+        session_send=["claude"],
+        discovery="read",
+        receipts=tmp_path / "requests.sqlite",
+    )
+
+    async def check():
+        async with connect(settings) as client:
+            (alias,) = (await client.call_tool("status")).structuredContent["sendable"]
+            task = {"agent": alias, "message": "계속 진행해 줘", "request_id": "abc"}
+            reply = await client.call_tool("send", task)
+            assert reply.structuredContent == {
+                "receipt": "abc",
+                "delivery": "submitted",
+            }
+            state.write_text(json.dumps({"pid": 12, "sessionId": str(uuid4())}))
+            assert (
+                await client.call_tool(
+                    "send", dict(task, request_id="new", message="멈춰")
+                )
+            ).isError
+            assert output.read_text().splitlines() == ["w4:p3", "계속 진행해 줘"]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"session_send": ["claude"], "public_host": "public.example.org"},
+        {"session_send": ["codex"], "discovery": "status"},
+        {"session_send": "codex"},
+        {"session_send": ["shell"]},
+        {"session_send": ["codex"], "session_aliases": {"wiki": "not-a-uuid"}},
+    ],
+)
+def test_외부_Claude와_잘못된_자동_전송_설정을_거부한다(config, override):
+    with pytest.raises(ValueError):
+        create_app(**(config | {"discovery": "read"} | override))
+
+
+@pytest.mark.parametrize("failure", ["source", "blocked", "missing", "shell"])
+def test_대화가_확인되지_않거나_승인_대기_중이면_예약할_수_없다(
+    config, tmp_path, monkeypatch, failure
+):
+    thread = str(uuid4())
+    info = {
+        "terminal_id": "term_abcd",
+        "agent": "codex",
+        "pane_id": "w1:p2",
+        "agent_status": "idle",
+        "agent_session": {
+            "agent": "codex",
+            "kind": "id",
+            "source": "herdr:codex",
+            "value": thread,
+        },
+    }
+    process = {"foreground_processes": [{"name": "codex", "pid": 54}], "shell_pid": 32}
+    if failure == "source":
+        info["agent_session"]["source"] = "unknown"
+    elif failure == "blocked":
+        info["agent_status"] = "blocked"
+    elif failure == "missing":
+        del info["agent_session"]
+    else:
+        process["foreground_processes"][0]["name"] = "zsh"
+    calls = tmp_path / "called"
+    cli = tmp_path / "codex"
+    cli.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(calls))}\n")
+    cli.chmod(0o700)
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") echo '{json.dumps({"result": {"agents": [info]}})}'; exit 0;;
+"pane process-info") echo '{json.dumps({"result": {"process_info": process}})}'; exit 0;;
+"pane run"|"agent prompt") touch {shlex.quote(str(calls))}; exit 1;;
+""",
+    )
+    settings = dict(
+        config,
+        discovery="read",
+        session_send=["codex"],
+        session_aliases={"wiki": thread},
+        receipts=tmp_path / "deliveries",
+    )
+
+    async def check():
+        async with connect(settings) as client:
+            status = (await client.call_tool("status")).structuredContent
+            assert status["sendable"] == []
+            for alias in {"wiki", *status["agents"]}:
+                assert (
+                    await client.call_tool(
+                        "send", {"agent": alias, "message": "next", "request_id": "no"}
+                    )
+                ).isError
+            assert not calls.exists()
+
+    asyncio.run(check())

@@ -18,16 +18,21 @@ directory = Path.home() / ".config" / "herdr-mcp"
 settings = directory / "config.json"
 
 
-def install(script, label, command):
-    executable = shutil.which(command)
-    if not executable:
-        raise SystemExit(f"Install {command} first")
+def install(script, label, *commands):
+    paths = []
+    for command in commands:
+        executable = shutil.which(command)
+        if not executable:
+            raise SystemExit(f"Install {command} first")
+        paths.append(str(Path(executable).parent))
     plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
     plist.parent.mkdir(parents=True, exist_ok=True)
     job = {
         "Label": label,
         "ProgramArguments": [sys.executable, str(Path(script).resolve()), "serve"],
-        "EnvironmentVariables": {"PATH": f"{Path(executable).parent}:/usr/bin:/bin"},
+        "EnvironmentVariables": {
+            "PATH": ":".join(dict.fromkeys([*paths, "/usr/bin", "/bin"]))
+        },
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 15,
@@ -125,7 +130,16 @@ def main():
     token = (directory / "secret").read_text().strip()
     app = create_app(**config, token=token, receipts=directory / "deliveries.sqlite")
     if args.action == "install":
-        install(__file__, "local.herdr-mcp", "herdr")
+        commands = ["herdr"]
+        if "codex" in config.get("session_send", []):
+            subprocess.run(
+                ["codex", "queue", "--help"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                timeout=10,
+            )
+            commands.append("codex")
+        install(__file__, "local.herdr-mcp", *commands)
     elif args.action == "url":
         host = config["public_host"]
         base = "http://127.0.0.1:8040" if args.local or not host else f"https://{host}"

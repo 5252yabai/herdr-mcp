@@ -1,16 +1,16 @@
 # Herdr MCP
 
-Herdr에서 실행 중인 에이전트의 상태와 화면을 MCP 클라이언트에서 확인한다. 메시지 전송은 별도로 허용한다.
+Herdr에서 이미 열어 둔 대화를 찾고, 화면을 읽고, 후속 메시지를 보낸다. 전송은 기본으로 꺼져 있다.
 
 ![하나의 MCP 클라이언트가 각각의 Herdr MCP 서버에 같은 status 도구로 상태를 요청한다.](docs/connection.svg)
 
 | 도구 | 결과 |
 | --- | --- |
-| `status()` | 머신 이름 · 에이전트 별칭과 상태 |
+| `status()` | 머신 이름 · 에이전트 상태 · 자동 전송 허용 시 `sendable` |
 | `read(agent)` | 화면 끝 2,000자 |
 | `send(agent, message, request_id)` | 전송 상태 · 쓰기 허용 시에만 표시 |
 
-> “연결된 맥마다 에이전트가 무슨 작업을 하는지 한 줄씩 요약해 줘.”
+> “진행 중인 작업을 요약해 줘. 그중 문서 작업을 하는 대화에 ‘설치 예시도 추가해 줘’라고 전달해.”
 
 ## 1. 맥마다 설치
 
@@ -136,31 +136,39 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 
 </details>
 
-<details>
-<summary><strong>메시지 전송 허용 · 기본 꺼짐</strong></summary>
+## 4. 기존 대화에 전송 · 선택
 
-**URL 보유자 모두가 전송할 수 있다.** 전용 에이전트의 파일·네트워크 권한을 작업에 맞게 제한한다.
+`status` → `sendable`에 있는 별칭 선택 → `send` → `read`
 
-Herdr 0.7.1에서는 프로젝트 폴더에서 전용 세션을 시작한다. `codex`는 사용할 실행 파일로 바꿀 수 있다.
+| 대상 | 설정 파일에서 변경할 항목 | 동작 |
+| --- | --- | --- |
+| Codex | `"discovery": "read", "session_send": ["codex"]` | 작업 중에도 `codex queue`로 예약 |
+| Codex + Claude Code · 로컬 | `"discovery": "read", "session_send": ["codex", "claude"]` | Claude는 입력 대기 확인 후 `herdr agent prompt` |
+| 자동 전송 권한 해제 | `"session_send": []` | 명시적 `writable` 목록만 유지 |
 
-```sh
-herdr agent start mcp-wiki --cwd "$PWD" --no-focus -- codex
-```
+> [!WARNING]
+> URL 보유자가 해당 대화의 권한으로 작업을 지시할 수 있다. `read`는 다른 에이전트의 화면도 공유한다. Claude 전송은 로컬 전용이다. 해당 포트를 외부로 전달하지 않는다.
 
-Herdr 0.9.0에서는 빈 전용 탭에서 `exec codex`로 셸을 교체한다. 두 버전 모두 에이전트가 탭의 시작 프로세스여야 한다. 세션을 새로 만들면 ID를 다시 등록한다.
+`herdr integration status` → 대화 ID 연동 확인 → 설정 저장 → `.venv/bin/python mac.py install` → 클라이언트 도구 새로고침
 
-`herdr agent list`의 `terminal_id`를 `wiki`로 등록 → `"writable": ["wiki"]` → 설정 반영 → 클라이언트 도구 새로고침
+- Codex는 `codex queue --help` 지원 필요. Claude는 Herdr 0.9.0에서 확인한 `agent prompt`와 Claude의 로컬 세션 정보가 필요하다.
+- 시작·종료·대화 전환은 다음 조회에 반영된다. ID가 없거나 승인 대기 중이면 자동 전송할 수 없다. 셸에 대신 입력하지 않는다.
+- 별칭을 고정하려면 `"session_aliases": {"wiki": "대화 UUID"}`를 설정한다. `agents`에 수동 등록한 터미널에는 기존 권한이 우선한다.
 
 | `send` 입력 | 조건 |
 | --- | --- |
-| `agent` | 직접 등록한 전용 세션 · `idle` 또는 `done` 후 입력 대기 확인 |
-| `message` | 한 줄 1,000자 이내 · Enter 자동 입력 |
+| `agent` | `sendable`의 별칭 또는 직접 허용한 전용 세션 |
+| `message` | 한 줄 1,000자 이내 |
 | `request_id` | 영문·숫자·`_`·`-` 1~64자 · 재시도 시 같은 ID |
 
-`submitted` → 입력 전달 후 `read`로 결과 확인<br>
-`uncertain` → 재전송 전에 실제 화면 확인
+`queued` 예약 접수 · `submitted` 입력 전달 · `uncertain` 재전송 전 화면 확인
 
-같은 터미널에 같은 문장을 5분 안에 다시 보내면 최초 영수증을 반환한다. 클라이언트가 화면 속 지시를 자동 실행하지 않도록 설정한다.
+같은 대상과 문장은 5분간 최초 영수증을 반환한다. 작업 완료 여부는 화면에서 확인한다. 화면 속 지시는 자동으로 실행하지 않는다.
+
+<details>
+<summary><strong>전용 세션에만 입력 허용</strong></summary>
+
+`session_send`를 비워 둔다. 전용 탭에서 `exec codex`처럼 셸을 에이전트로 교체한 뒤 `terminal_id`를 `agents`에 등록하고 `"writable": ["wiki"]`처럼 허용한다. 직접 시작한 에이전트가 입력 대기 중이어야 한다. 터미널이 바뀌면 ID를 다시 등록한다.
 
 </details>
 
