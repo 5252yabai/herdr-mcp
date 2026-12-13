@@ -33,6 +33,74 @@ def validate_names(machine, tool_prefix):
         )
 
 
+def mcp_server(machine, token, public_host=None):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43,}", token):
+        raise ValueError(
+            "Generate a fresh connector secret with secrets.token_urlsafe(32)"
+        )
+    hosts = ["127.0.0.1:*", "localhost:*"]
+    if public_host:
+        hosts.append(public_host)
+    security = TransportSecuritySettings(allowed_hosts=hosts)
+    return FastMCP(
+        machine,
+        transport_security=security,
+        stateless_http=True,
+        json_response=True,
+        streamable_http_path=f"/{token}/mcp",
+    )
+
+
+def deliver_once(destination, message, request_id, receipts, lock, prepare):
+    if (
+        not message.isprintable()
+        or not message.strip()
+        or message.lstrip().startswith(("/", "!", "-"))
+        or len(message) > 1000
+    ):
+        raise ValueError("Use one plain message up to 1000 characters")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", request_id):
+        raise ValueError("Use a short ASCII request ID")
+    digest = hashlib.sha256(
+        json.dumps([destination, message.strip()]).encode()
+    ).hexdigest()
+    with lock, closing(sqlite3.connect(receipts)) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT)"
+        )
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        previous = db.execute(
+            "SELECT receipt,digest,delivery,created FROM requests WHERE id=? OR (digest=? AND created>?) ORDER BY id=? DESC LIMIT 1",
+            (request_id, digest, now - 300, request_id),
+        ).fetchone()
+        if previous:
+            if previous[1] != digest:
+                raise ValueError("Request ID already used")
+            db.execute(
+                "INSERT OR IGNORE INTO requests VALUES(?,?,?,?,?)",
+                (request_id, previous[0], digest, previous[3], previous[2]),
+            )
+            db.commit()
+            return {"receipt": previous[0], "delivery": previous[2]}
+        submit = prepare()
+        db.execute(
+            "INSERT INTO requests VALUES (?,?,?,?,'uncertain')",
+            (request_id, request_id, digest, now),
+        )
+        db.commit()
+        try:
+            delivery = submit()
+            db.execute(
+                "UPDATE requests SET delivery=? WHERE id=?",
+                (delivery, request_id),
+            )
+            db.commit()
+        except (RuntimeError, sqlite3.Error, OSError, subprocess.SubprocessError):
+            return {"receipt": request_id, "delivery": "uncertain"}
+        return {"receipt": request_id, "delivery": delivery}
+
+
 def create_app(
     *,
     machine,
@@ -117,21 +185,7 @@ def create_app(
                 visible[alias] = info
         return visible
 
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43,}", token):
-        raise ValueError(
-            "Generate a fresh connector secret with secrets.token_urlsafe(32)"
-        )
-    hosts = ["127.0.0.1:*", "localhost:*"]
-    if public_host:
-        hosts.append(public_host)
-    security = TransportSecuritySettings(allowed_hosts=hosts)
-    server = FastMCP(
-        machine,
-        transport_security=security,
-        stateless_http=True,
-        json_response=True,
-        streamable_http_path=f"/{token}/mcp",
-    )
+    server = mcp_server(machine, token, public_host)
 
     def checked_process(info):
         process = herdr("pane", "process-info", "--pane", info["pane_id"])[
@@ -204,54 +258,20 @@ def create_app(
         @offload
         def send(agent: str, message: str, request_id: str) -> dict[str, object]:
             """Submit one plain message only upon explicit request. Reuse request_id on retries. Read the screen later."""
-            if (
-                not message.isprintable()
-                or not message.strip()
-                or message.lstrip().startswith(("/", "!", "-"))
-                or len(message) > 1000
-            ):
-                raise ValueError("Use one plain message up to 1000 characters")
-            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", request_id):
-                raise ValueError("Use a short ASCII request ID")
             if agent not in writable or agent not in agents:
                 raise ValueError("Not writable")
-            digest = hashlib.sha256(
-                json.dumps([agents[agent], message.strip()]).encode()
-            ).hexdigest()
-            with lock, closing(sqlite3.connect(receipts)) as db:
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT)"
-                )
-                db.execute("BEGIN IMMEDIATE")
-                now = time.time()
-                previous = db.execute(
-                    "SELECT receipt,digest,delivery,created FROM requests WHERE id=? OR (digest=? AND created>?) ORDER BY id=? DESC LIMIT 1",
-                    (request_id, digest, now - 300, request_id),
-                ).fetchone()
-                if previous:
-                    if previous[1] != digest:
-                        raise ValueError("Request ID already used")
-                    db.execute(
-                        "INSERT OR IGNORE INTO requests VALUES(?,?,?,?,?)",
-                        (request_id, previous[0], digest, previous[3], previous[2]),
-                    )
-                    db.commit()
-                    return {"receipt": previous[0], "delivery": previous[2]}
+
+            def prepare():
                 info, _ = target(agent, writing=True)
-                db.execute(
-                    "INSERT INTO requests VALUES (?,?,?,?,'uncertain')",
-                    (request_id, request_id, digest, now),
-                )
-                db.commit()
-                try:
+
+                def submit():
                     herdr("pane", "run", info["pane_id"], message)
-                    db.execute(
-                        "UPDATE requests SET delivery='submitted' WHERE id=?",
-                        (request_id,),
-                    )
-                    db.commit()
-                except (RuntimeError, sqlite3.Error):
-                    return {"receipt": request_id, "delivery": "uncertain"}
-                return {"receipt": request_id, "delivery": "submitted"}
+                    return "submitted"
+
+                return submit
+
+            return deliver_once(
+                agents[agent], message, request_id, receipts, lock, prepare
+            )
 
     return server.streamable_http_app()

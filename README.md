@@ -139,13 +139,17 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 <details>
 <summary><strong>메시지 전송 허용 · 기본 꺼짐</strong></summary>
 
-프로젝트 폴더에서 전용 세션을 시작한다. 아래 `codex`는 실행할 에이전트 명령으로 바꿀 수 있다.
+**URL 보유자 모두가 전송할 수 있다.** 전용 에이전트의 파일·네트워크 권한을 작업에 맞게 제한한다.
+
+Herdr 0.7.1에서는 프로젝트 폴더에서 전용 세션을 시작한다. `codex`는 사용할 실행 파일로 바꿀 수 있다.
 
 ```sh
 herdr agent start mcp-wiki --cwd "$PWD" --no-focus -- codex
 ```
 
-반환된 ID를 `wiki`로 등록 → `"writable": ["wiki"]` → 설정 반영 → 클라이언트 도구 새로고침
+Herdr 0.9.0에서는 빈 전용 탭에서 `exec codex`로 셸을 교체한다. 두 버전 모두 에이전트가 탭의 시작 프로세스여야 한다. 세션을 새로 만들면 ID를 다시 등록한다.
+
+`herdr agent list`의 `terminal_id`를 `wiki`로 등록 → `"writable": ["wiki"]` → 설정 반영 → 클라이언트 도구 새로고침
 
 | `send` 입력 | 조건 |
 | --- | --- |
@@ -157,6 +161,30 @@ herdr agent start mcp-wiki --cwd "$PWD" --no-focus -- codex
 `uncertain` → 재전송 전에 실제 화면 확인
 
 같은 터미널에 같은 문장을 5분 안에 다시 보내면 최초 영수증을 반환한다. 클라이언트가 화면 속 지시를 자동 실행하지 않도록 설정한다.
+
+</details>
+
+<details>
+<summary><strong>기존 Codex 대화에 후속 메시지 예약 · 로컬 전용</strong></summary>
+
+`로컬 클라이언트` → `127.0.0.1:8041` → `codex queue` → `등록한 대화`
+
+`codex queue --help`로 지원 여부 확인 → `~/.config/herdr-mcp/local-threads.json`에 별칭과 실제 대화 UUID 등록
+
+```json
+{ "wiki": "00000000-0000-0000-0000-000000000001" }
+```
+
+```sh
+.venv/bin/python local_queue.py install
+.venv/bin/python local_queue.py url | pbcopy
+```
+
+같은 맥의 MCP 클라이언트에 별도 URL 등록 → `codex_threads()` → `codex_queue(agent, message, request_id)`
+
+- `queued`는 예약 접수다. 닫힌 대화를 자동으로 재개하지 않는다. 전송 규칙과 중복 방지는 위와 같다.
+- 기존 대화의 실행 권한이 적용된다. 별도 키를 사용하며 8041 포트는 외부에 공개하지 않는다.
+- 등록 변경 후 `local_queue.py install`을 다시 실행한다. 중지하려면 `launchctl bootout "gui/$(id -u)/local.herdr-mcp.codex-queue"`를 실행한다.
 
 </details>
 

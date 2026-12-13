@@ -26,8 +26,8 @@ def config():
 
 
 @asynccontextmanager
-async def connect(config):
-    app = create_app(**config)
+async def connect(config, factory=create_app):
+    app = factory(**config)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as http,
@@ -910,5 +910,86 @@ def test_완료된_세션은_다시_입력을_기다릴_때만_전송할_수_있
             assert result.isError == blocked
             if not blocked:
                 await expect_reply(client, "reply 1: next")
+
+    asyncio.run(check())
+
+
+def test_로컬에서_등록한_대화에만_한_번_예약하고_외부에는_도구를_노출하지_않는다(
+    config, tmp_path, monkeypatch
+):
+    from local_queue import create_queue_app
+
+    thread = "01901234-5678-789a-abcd-000000000123"
+    record = tmp_path / "calls"
+    cli = tmp_path / "codex"
+    cli.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" >> {shlex.quote(str(record))}
+""")
+    cli.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    local = {
+        "machine": "local-codex",
+        "token": secrets.token_urlsafe(32),
+        "threads": {"wiki": thread},
+        "receipts": tmp_path / "local.sqlite",
+    }
+
+    async def check():
+        async with connect(config) as external:
+            assert "codex_queue" not in {
+                t.name for t in (await external.list_tools()).tools
+            }
+        async with connect(local, create_queue_app) as client:
+            assert (await client.call_tool("codex_threads")).structuredContent == {
+                "threads": ["wiki"]
+            }
+            task = {"agent": "wiki", "message": "다음 작업 시작", "request_id": "job-1"}
+            assert (
+                await client.call_tool("codex_queue", dict(task, agent=thread))
+            ).isError
+            for _ in range(2):
+                response = await client.call_tool("codex_queue", task)
+                assert response.structuredContent == {
+                    "receipt": "job-1",
+                    "delivery": "queued",
+                }
+            assert (
+                await client.call_tool("codex_queue", dict(task, message="other"))
+            ).isError
+            assert record.read_text().splitlines() == [
+                "queue",
+                "--thread",
+                thread,
+                "--message",
+                "다음 작업 시작",
+            ]
+
+    asyncio.run(check())
+
+
+def test_로컬_예약은_외부_호스트와_기본_서버의_인증키를_거절한다(config, tmp_path):
+    from local_queue import create_queue_app
+
+    key = secrets.token_urlsafe(32)
+    app = create_queue_app(
+        machine="local-codex", token=key, threads={}, receipts=tmp_path / "receipts"
+    )
+
+    async def check():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as http,
+        ):
+
+            async def probe(host, token):
+                return await http.post(
+                    f"http://{host}/{token}/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                )
+
+            assert (await probe("external.example.org", key)).status_code >= 400
+            assert (await probe("127.0.0.1:8041", config["token"])).status_code == 404
+            assert (await probe("127.0.0.1:8041", key)).status_code == 200
 
     asyncio.run(check())

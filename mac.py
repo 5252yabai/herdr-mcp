@@ -16,19 +16,18 @@ from server import create_app, validate_names
 
 directory = Path.home() / ".config" / "herdr-mcp"
 settings = directory / "config.json"
-label = "local.herdr-mcp"
-plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
-def install():
-    herdr = shutil.which("herdr")
-    if not herdr:
-        raise SystemExit("Install Herdr first")
+def install(script, label, command):
+    executable = shutil.which(command)
+    if not executable:
+        raise SystemExit(f"Install {command} first")
+    plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
     plist.parent.mkdir(parents=True, exist_ok=True)
     job = {
         "Label": label,
-        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "serve"],
-        "EnvironmentVariables": {"PATH": f"{Path(herdr).parent}:/usr/bin:/bin"},
+        "ProgramArguments": [sys.executable, str(Path(script).resolve()), "serve"],
+        "EnvironmentVariables": {"PATH": f"{Path(executable).parent}:/usr/bin:/bin"},
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 15,
@@ -126,7 +125,7 @@ def main():
     token = (directory / "secret").read_text().strip()
     app = create_app(**config, token=token, receipts=directory / "deliveries.sqlite")
     if args.action == "install":
-        install()
+        install(__file__, "local.herdr-mcp", "herdr")
     elif args.action == "url":
         host = config["public_host"]
         base = "http://127.0.0.1:8040" if args.local or not host else f"https://{host}"
