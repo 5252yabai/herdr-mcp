@@ -475,12 +475,16 @@ def test_상태_자동_검색은_코딩_에이전트의_별칭과_상태만_제�
             result = await client.call_tool("home_status")
             ((alias, state),) = result.structuredContent["agents"].items()
             assert alias.startswith("codex-") and state == "idle"
+            assert result.structuredContent == {
+                "machine": "home",
+                "agents": {alias: "idle"},
+            }
             assert (await client.call_tool("home_read", {"agent": alias})).isError
 
     asyncio.run(check())
 
 
-def test_자동_검색한_화면은_읽어도_명시적으로_등록한_전용_세션만_쓸_수_있다(writable):
+def test_자동_검색한_세션은_화면을_읽을_수_있지만_메시지를_보낼_수_없다(writable):
     async def check():
         config = dict(
             writable,
@@ -534,3 +538,140 @@ def test_자동_검색은_셸로_돌아간_세션을_에이전트로_잘못_표�
 def test_잘못된_자동_검색_설정은_서버_시작_전에_거절한다(config):
     with pytest.raises(ValueError):
         create_app(**config, discovery="true")
+
+
+def simulate_herdr(tmp_path, monkeypatch, actions):
+    real = shlex.quote(shutil.which("herdr"))
+    cli = tmp_path / "herdr"
+    cli.write_text(f"""#!/bin/sh
+case "$3 $4" in
+{actions}
+esac
+exec {real} "$@"
+""")
+    cli.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+
+
+def test_전경_확인에_실패하면_빈_목록으로_응답하지_않는다(
+    isolated, tmp_path, monkeypatch
+):
+    simulate_herdr(tmp_path, monkeypatch, '"pane process-info") exit 1;;')
+
+    async def check():
+        async with connect(dict(isolated, discovery="read")) as client:
+            assert (await client.call_tool("home_status")).isError
+
+    asyncio.run(check())
+
+
+def test_화면을_읽는_동안_전경_프로세스가_바뀌면_내용을_반환하지_않는다(
+    isolated, tmp_path, monkeypatch
+):
+    marker = shlex.quote(str(tmp_path / "changed"))
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent read") touch {marker};;
+"pane process-info")
+    if test -e {marker}; then
+        echo '{{"result":{{"process_info":{{"foreground_processes":[{{"pid":-1,"name":"codex"}}]}}}}}}'
+        exit 0
+    fi;;
+""",
+    )
+
+    async def check():
+        async with connect(dict(isolated, discovery="read")) as client:
+            result = await client.call_tool("home_read", {"agent": "wiki"})
+            assert result.isError and "agent online" not in result.content[0].text
+
+    asyncio.run(check())
+
+
+def test_자동_별칭이_충돌하면_임의로_화면을_선택하지_않는다(
+    isolated, tmp_path, monkeypatch
+):
+    agents = [
+        {
+            "terminal_id": tid,
+            "agent": "codex",
+            "agent_status": "idle",
+            "pane_id": f"w1:p{i}",
+        }
+        for i, tid in enumerate(["term_10f2b", "term_2155e"], 1)
+    ]
+    listing = json.dumps({"result": {"agents": agents}})
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") echo '{listing}'; exit 0;;
+"pane process-info") echo '{{"result":{{"process_info":{{"foreground_processes":[{{"pid":123,"name":"codex"}}]}}}}}}'; exit 0;;
+"agent read") echo '{{"result":{{"read":{{"text":"sensitive"}}}}}}'; exit 0;;
+""",
+    )
+
+    async def check():
+        async with connect(dict(isolated, agents={}, discovery="read")) as client:
+            assert (
+                await client.call_tool("home_read", {"agent": "codex-57d3eac7"})
+            ).isError
+
+    asyncio.run(check())
+
+
+def test_자동_검색은_재시작_없이_새_Claude와_종료를_반영하고_등록한_Codex만_쓸_수_있다(
+    writable, tmp_path
+):
+    command = ["herdr", "--session", writable["session"]]
+
+    def change(*args):
+        return subprocess.check_output(command + list(args))
+
+    async def check():
+        async with connect(dict(writable, discovery="read")) as client:
+
+            async def states():
+                return (await client.call_tool("home_status")).structuredContent[
+                    "agents"
+                ]
+
+            assert await states() == {"wiki": "idle"}
+            program = tmp_path / "claude"
+            shutil.copy2(tmp_path / "codex", program)
+            new = json.loads(
+                await asyncio.to_thread(
+                    change, "agent", "start", "new", "--no-focus", "--", str(program)
+                )
+            )["result"]["agent"]
+            await asyncio.to_thread(
+                change,
+                "pane",
+                "report-agent",
+                new["pane_id"],
+                "--source",
+                "fixture",
+                "--agent",
+                "claude",
+                "--state",
+                "idle",
+            )
+            for _ in range(40):
+                active = await states()
+                if len(active) == 2:
+                    break
+                await asyncio.sleep(0.025)
+            (alias,) = set(active) - {"wiki"}
+            assert alias.startswith("claude-") and active == await states()
+            await asyncio.to_thread(change, "pane", "close", new["pane_id"])
+            assert await states() == {"wiki": "idle"}
+            assert (await client.call_tool("home_read", {"agent": alias})).isError
+            result = await client.call_tool(
+                "home_send", {"agent": "wiki", "message": "ok", "request_id": "job1"}
+            )
+            assert not result.isError
+            await expect_reply(client, "home", "reply 1: ok")
+
+    asyncio.run(check())
