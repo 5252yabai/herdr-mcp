@@ -13,6 +13,8 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
+from sessions import conversation, prepare_queue
+
 
 def offload(tool):
     @wraps(tool)
@@ -112,11 +114,24 @@ def create_app(
     writable=(),
     receipts=None,
     discovery="off",
+    session_send=(),
+    session_aliases=None,
 ):
     validate_names(machine, tool_prefix)
     prefix = f"{tool_prefix}_" if tool_prefix else ""
     if discovery not in ("off", "status", "read"):
         raise ValueError("discovery must be off, status or read")
+
+    if not isinstance(session_send, (list, tuple)) or any(
+        kind not in ("codex",) for kind in session_send
+    ):
+        raise ValueError("Invalid session_send")
+    if session_send and discovery != "read":
+        raise ValueError("Session delivery requires read discovery")
+    names = {thread: alias for alias, thread in (session_aliases or {}).items()}
+
+    def session_id(info):
+        return conversation(info) if info.get("agent") in session_send else None
 
     def herdr(*args):
         cmd = ["herdr", "--session", session, *args]
@@ -176,8 +191,13 @@ def create_app(
                 kind = info.get("agent")
                 if not kind or tid in agents.values():
                     continue
-                suffix = hashlib.sha256(tid.encode()).hexdigest()[:8]
-                alias = f"{kind}-{suffix}"
+                thread = session_id(info)
+                suffix = hashlib.sha256((thread or tid).encode()).hexdigest()[:8]
+                alias = (
+                    names.get(thread, f"{kind}-{suffix}")
+                    if thread
+                    else f"{kind}-{suffix}"
+                )
                 if alias in agents:
                     continue
                 if alias in visible:
@@ -205,13 +225,23 @@ def create_app(
     def status() -> dict[str, object]:
         """List current coding agent aliases and states. Use the exact alias for screen reads."""
         states = {}
+        sendable = []
         for alias, info in available().items():
             try:
                 checked_process(info)
             except ValueError:
                 continue
             states[alias] = info["agent_status"]
-        return {"machine": machine, "agents": states}
+            if (
+                session_id(info)
+                and alias not in agents
+                and info["agent_status"] in ("working", "idle", "done")
+            ):
+                sendable.append(alias)
+        result = {"machine": machine, "agents": states}
+        if session_send:
+            result["sendable"] = sendable
+        return result
 
     def ready_for_input(info):
         if info["agent_status"] != "done":
@@ -251,13 +281,32 @@ def create_app(
             raise ValueError("Agent changed during screen read")
         return {"agent": agent, "screen": screen.strip()[-2000:]}
 
-    if writable:
+    if writable or session_send:
         lock = threading.Lock()
 
         @server.tool(name=prefix + "send")
         @offload
         def send(agent: str, message: str, request_id: str) -> dict[str, object]:
             """Submit one plain message only upon explicit request. Reuse request_id on retries. Read the screen later."""
+            if session_send and agent not in agents:
+                info = available().get(agent)
+                thread = session_id(info) if info else None
+                if not thread:
+                    raise ValueError("No verified conversation")
+
+                def prepare_session():
+                    current, _ = target(agent)
+                    if session_id(current) != thread or current["agent_status"] not in (
+                        "working",
+                        "idle",
+                        "done",
+                    ):
+                        raise ValueError("Conversation changed or unavailable")
+                    return prepare_queue(thread, message)
+
+                return deliver_once(
+                    thread, message, request_id, receipts, lock, prepare_session
+                )
             if agent not in writable or agent not in agents:
                 raise ValueError("Not writable")
 

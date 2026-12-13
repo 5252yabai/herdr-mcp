@@ -2,7 +2,6 @@ import argparse
 import json
 import os
 import secrets
-import shutil
 import subprocess
 import threading
 from uuid import UUID
@@ -11,6 +10,7 @@ import uvicorn
 
 from mac import directory, install
 from server import deliver_once, mcp_server, offload
+from sessions import prepare_queue
 
 
 def create_queue_app(*, machine, token, threads, receipts):
@@ -33,25 +33,14 @@ def create_queue_app(*, machine, token, threads, receipts):
             raise ValueError("Unknown conversation")
         thread = threads[agent]
 
-        def prepare():
-            executable = shutil.which("codex")
-            if not executable:
-                raise RuntimeError("Codex is unavailable")
-
-            def submit():
-                subprocess.run(
-                    [executable, "queue", "--thread", thread, "--message", message],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=True,
-                    timeout=10,
-                )
-                return "queued"
-
-            return submit
-
-        return deliver_once(thread, message, request_id, receipts, lock, prepare)
+        return deliver_once(
+            thread,
+            message,
+            request_id,
+            receipts,
+            lock,
+            lambda: prepare_queue(thread, message),
+        )
 
     return server.streamable_http_app()
 

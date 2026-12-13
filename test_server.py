@@ -10,6 +10,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -1035,5 +1036,97 @@ def test_Codex가_없어_시작하지_못한_예약은_설치_후_같은_번호�
                 "receipt": "retry",
                 "delivery": "queued",
             }
+
+    asyncio.run(check())
+
+
+def test_기존_Codex_대화가_바뀌면_새_별칭에만_예약하고_터미널에_입력하지_않는다(
+    isolated, tmp_path, monkeypatch
+):
+    command = ["herdr", "--session", isolated["session"]]
+    agent = json.loads(subprocess.check_output([*command, "agent", "get", "safe"]))[
+        "result"
+    ]["agent"]
+
+    def report(thread):
+        subprocess.run(
+            [
+                *command,
+                "pane",
+                "report-agent-session",
+                agent["pane_id"],
+                "--source",
+                "herdr:codex",
+                "--agent",
+                "codex",
+                "--seq",
+                str(time.time_ns()),
+                "--session-start-source",
+                "resume",
+                "--agent-session-id",
+                thread,
+            ],
+            check=True,
+        )
+
+    record = tmp_path / "queue"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cli = bin_dir / "codex"
+    cli.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" >> {shlex.quote(str(record))}
+""")
+    cli.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bin_dir) + ":" + os.environ["PATH"])
+    settings = dict(
+        isolated,
+        agents={},
+        discovery="read",
+        session_send=["codex"],
+        receipts=tmp_path / "requests.sqlite",
+    )
+
+    async def check():
+        async with connect(settings) as client:
+
+            async def status():
+                return (await client.call_tool("status")).structuredContent
+
+            assert (await status())["sendable"] == []
+            first = str(uuid4())
+            report(first)
+            (old,) = (await status())["sendable"]
+            task = {"agent": old, "message": "이어서 해줘", "request_id": "first"}
+            assert (await client.call_tool("send", task)).structuredContent == {
+                "receipt": "first",
+                "delivery": "queued",
+            }
+            second = str(uuid4())
+            report(second)
+            (new,) = (await status())["sendable"]
+            assert new != old
+            assert (
+                await client.call_tool("send", dict(task, request_id="stale"))
+            ).isError
+            assert (
+                await client.call_tool(
+                    "send", dict(task, agent=new, request_id="second")
+                )
+            ).structuredContent["delivery"] == "queued"
+            assert record.read_text().splitlines() == [
+                "queue",
+                "--thread",
+                first,
+                "--message",
+                "이어서 해줘",
+                "queue",
+                "--thread",
+                second,
+                "--message",
+                "이어서 해줘",
+            ]
+            assert (await client.call_tool("read", {"agent": new})).structuredContent[
+                "screen"
+            ] == "agent online"
 
     asyncio.run(check())
