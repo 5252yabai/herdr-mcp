@@ -2,7 +2,9 @@ import asyncio
 import base64
 import hashlib
 import secrets
+import time
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -266,5 +268,42 @@ def test_다시_승인하면_이전_토큰과_교환_전_코드_모두_무효화
                 )
             ).status_code == 400
             assert (await http.post("/token", data=delayed)).status_code == 400
+
+    asyncio.run(check())
+
+
+def test_갱신해도_최초_30일을_넘기지_않는다(tmp_path, monkeypatch):
+
+    now = int(time.time())
+    monkeypatch.setattr(oauth, "time", SimpleNamespace(time=lambda: now))
+
+    async def check():
+        nonlocal now
+        async with service(tmp_path) as http:
+            data = await grant(http, tmp_path)
+            tokens = (await http.post("/token", data=data)).json()
+            assert tokens["expires_in"] == 900
+            now += 900
+            assert (
+                await http.post(
+                    "/mcp",
+                    headers={"Authorization": "Bearer " + tokens["access_token"]},
+                )
+            ).status_code == 401
+            now += 30 * 86400 - 901
+            refresh = {
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": CLIENT,
+                "resource": RESOURCE,
+            }
+            last = (await http.post("/token", data=refresh)).json()
+            assert last["expires_in"] == 1
+            now += 1
+            assert (
+                await http.post(
+                    "/token", data=refresh | {"refresh_token": last["refresh_token"]}
+                )
+            ).status_code == 400
 
     asyncio.run(check())
