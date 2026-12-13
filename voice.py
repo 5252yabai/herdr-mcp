@@ -58,10 +58,11 @@ def create_app(
                     continue
                 suffix = hashlib.sha256(tid.encode()).hexdigest()[:8]
                 alias = f"{kind}-{suffix}"
+                if alias in agents:
+                    continue
                 if alias in visible:
                     raise ValueError("Ambiguous agent alias. Assign explicit aliases.")
-                if alias not in agents:
-                    visible[alias] = info
+                visible[alias] = info
         return visible
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{43,}", token):

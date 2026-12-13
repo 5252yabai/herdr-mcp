@@ -675,3 +675,25 @@ def test_자동_검색은_재시작_없이_새_Claude와_종료를_반영하고_
             await expect_reply(client, "home", "reply 1: ok")
 
     asyncio.run(check())
+
+
+def test_수동_별칭과_자동_별칭이_충돌하면_수동_등록이_우선한다(isolated):
+    async def check():
+        async with connect(dict(isolated, agents={}, discovery="read")) as client:
+            (alias,) = (await client.call_tool("home_status")).structuredContent[
+                "agents"
+            ]
+        cmd = ["herdr", "--session", isolated["session"], "agent", "get", "hidden"]
+        hidden = json.loads(await asyncio.to_thread(subprocess.check_output, cmd))[
+            "result"
+        ]["agent"]
+        async with connect(
+            dict(isolated, agents={alias: hidden["terminal_id"]}, discovery="read")
+        ) as client:
+            assert (await client.call_tool("home_status")).structuredContent == {
+                "machine": "home",
+                "agents": {},
+            }
+            assert (await client.call_tool("home_read", {"agent": alias})).isError
+
+    asyncio.run(check())
