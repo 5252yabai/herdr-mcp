@@ -13,7 +13,13 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-from sessions import conversation, prepare_queue, thread_id, verified_claude
+from sessions import (
+    conversation,
+    foreground_agent,
+    prepare_queue,
+    thread_id,
+    verified_claude,
+)
 
 
 def offload(tool):
@@ -228,6 +234,8 @@ def create_app(
         foreground = process["foreground_processes"]
         if session_id(info) and info["agent"] == "claude":
             candidate = verified_claude(process, session_id(info))
+        elif session_id(info) and info["agent"] == "codex" and len(foreground) > 1:
+            candidate = foreground_agent(process, "codex")
         elif len(foreground) == 1:
             candidate = foreground[0]
         else:

@@ -111,7 +111,7 @@ tailscale funnel --bg 8040
 
 **전체**는 아래 검사를 통과한 기존·신규 세션이다.
 
-`herdr agent list` → 전경 프로세스 1개 확인 → Herdr의 에이전트 판별 규칙과 대조 → 화면 읽기
+`herdr agent list` → 전경 에이전트 하나 확인 → Herdr의 에이전트 판별 규칙과 대조 → 화면 읽기
 
 셸과 판별할 수 없는 실행기는 제외한다. 읽기 전후 프로세스가 다르면 결과를 폐기한다.
 
@@ -122,11 +122,12 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 <details>
 <summary><strong>세션 하나만 공유하기</strong></summary>
 
-`herdr agent list` → `terminal_id` 복사 → 설정 파일에서 아래 세 항목만 변경
+`herdr agent list` → `terminal_id` 복사 → 설정 파일에서 아래 항목 변경
 
 ```json
 {
   "discovery": "off",
+  "session_send": [],
   "agents": { "wiki": "term_REPLACE_ME" },
   "writable": []
 }
@@ -152,7 +153,7 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 `herdr integration status` → 대화 ID 연동 확인 → 설정 저장 → `.venv/bin/python mac.py install` → 클라이언트 도구 새로고침
 
 - Codex는 `codex queue --help` 지원 필요. Claude는 Herdr 0.9.0에서 확인한 `agent prompt`와 Claude의 로컬 세션 정보가 필요하다.
-- 시작·종료·대화 전환은 다음 조회에 반영된다. ID가 없거나 승인 대기 중이면 자동 전송할 수 없다. 셸에 대신 입력하지 않는다.
+- 시작·종료·대화 전환은 다음 조회에 반영된다. ID가 없거나 승인 대기 중이면 자동 전송할 수 없다. 여러 탭에 동시에 열린 같은 대화는 목록에서 제외한다. 셸에 대신 입력하지 않는다.
 - 별칭을 고정하려면 `"session_aliases": {"wiki": "대화 UUID"}`를 설정한다. `agents`에 수동 등록한 터미널에는 기존 권한이 우선한다.
 
 | `send` 입력 | 조건 |

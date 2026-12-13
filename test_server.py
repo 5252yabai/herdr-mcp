@@ -1346,3 +1346,68 @@ def test_외부_호스트에서는_직접_등록된_Claude에도_입력할_수_�
             ).isError
 
     asyncio.run(check())
+
+
+def test_Volta와_Node가_시작한_Codex는_하나의_대화만_식별한다(
+    config, tmp_path, monkeypatch
+):
+    thread = str(uuid4())
+    agent = {
+        "agent": "codex",
+        "agent_session": {
+            "agent": "codex",
+            "kind": "id",
+            "source": "herdr:codex",
+            "value": thread,
+        },
+        "agent_status": "working",
+        "pane_id": "w4:p3",
+        "terminal_id": "term_abc",
+    }
+    processes = [
+        {"pid": 13, "name": "codex"},
+        {"pid": 12, "name": "node", "argv": ["node", "/bin/codex"]},
+        {"pid": 11, "name": "volta-shim", "argv0": "codex"},
+    ]
+    state = tmp_path / "group"
+
+    def save():
+        state.write_text(
+            json.dumps(
+                {
+                    "result": {
+                        "process_info": {
+                            "shell_pid": 10,
+                            "foreground_process_group_id": 11,
+                            "foreground_processes": processes,
+                        }
+                    }
+                }
+            )
+        )
+
+    save()
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") echo '{json.dumps({"result": {"agents": [agent]}})}'; exit 0;;
+"pane process-info") cat {shlex.quote(str(state))}; exit 0;;
+""",
+    )
+
+    async def check():
+        async with connect(
+            dict(config, discovery="read", session_send=["codex", "claude"])
+        ) as client:
+            assert (
+                len((await client.call_tool("status")).structuredContent["sendable"])
+                == 1
+            )
+            processes.append({"pid": 14, "name": "codex"})
+            save()
+            assert (await client.call_tool("status")).structuredContent[
+                "sendable"
+            ] == []
+
+    asyncio.run(check())

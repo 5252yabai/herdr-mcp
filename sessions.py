@@ -46,20 +46,33 @@ def prepare_queue(thread, message):
     return submit
 
 
-def verified_claude(process, thread):
+def foreground_agent(process, kind):
     group = process.get("foreground_process_group_id")
     children = process["foreground_processes"]
-    candidates = [p for p in children if p["name"] in ("claude", "claude.exe")]
+    candidates = [p for p in children if p["name"] in (kind, kind + ".exe")]
     if len(candidates) != 1:
-        raise ValueError("Expected one Claude process")
+        raise ValueError("Expected one agent process")
     agent = candidates[0]
     if agent["pid"] != group and not any(
-        p["pid"] == group and p["name"] == "volta-shim" and p.get("argv0") == "claude"
+        p["pid"] == group
+        and (
+            (p["name"] == "volta-shim" and p.get("argv0") == kind)
+            or (
+                p["name"] == "node"
+                and len(p.get("argv") or []) >= 2
+                and Path(p["argv"][1]).stem == kind
+            )
+        )
         for p in children
     ):
-        raise ValueError("Claude is not in the foreground")
+        raise ValueError("Agent is not in the foreground")
     if any(p["pid"] != group and p != agent and p["name"] != "node" for p in children):
         raise ValueError("Ambiguous foreground processes")
+    return agent
+
+
+def verified_claude(process, thread):
+    agent = foreground_agent(process, "claude")
     file = Path.home() / ".claude" / "sessions" / f"{int(agent['pid'])}.json"
     try:
         session = json.loads(file.read_text())
