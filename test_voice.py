@@ -467,3 +467,38 @@ def test_셸에서_실행한_에이전트는_쓰기_허용_목록에_있어도_�
             assert result.isError
 
     asyncio.run(check())
+
+
+def test_상태_자동_검색은_코딩_에이전트의_별칭과_상태만_제공한다(isolated):
+    async def check():
+        async with connect(dict(isolated, agents={}, discovery="status")) as client:
+            result = await client.call_tool("home_status")
+            ((alias, state),) = result.structuredContent["agents"].items()
+            assert alias.startswith("codex-") and state == "idle"
+            assert (await client.call_tool("home_read", {"agent": alias})).isError
+
+    asyncio.run(check())
+
+
+def test_자동_검색한_화면은_읽어도_명시적으로_등록한_전용_세션만_쓸_수_있다(writable):
+    async def check():
+        config = dict(
+            writable,
+            agents={"manual": "term_unavailable"},
+            writable=["manual"],
+            discovery="read",
+        )
+        async with connect(config) as client:
+            status = await client.call_tool("home_status")
+            (alias,) = status.structuredContent["agents"]
+            result = await client.call_tool("home_read", {"agent": alias})
+            assert result.structuredContent == {
+                "agent": alias,
+                "screen": "agent online",
+            }
+            denied = await client.call_tool(
+                "home_send", {"agent": alias, "message": "test", "request_id": "denied"}
+            )
+            assert denied.isError
+
+    asyncio.run(check())

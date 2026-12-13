@@ -30,6 +30,7 @@ def create_app(
     session="default",
     writable=(),
     receipts=None,
+    discovery="off",
 ):
     def herdr(*args):
         cmd = ["herdr", "--session", session, *args]
@@ -43,10 +44,20 @@ def create_app(
             raise ValueError("Herdr unavailable") from None
 
     def available():
-        if not agents:
+        if not agents and discovery == "off":
             return {}
         current = {a["terminal_id"]: a for a in herdr("agent", "list")["agents"]}
-        return {name: current[tid] for name, tid in agents.items() if tid in current}
+        visible = {name: current[tid] for name, tid in agents.items() if tid in current}
+        if discovery in ("status", "read"):
+            for tid, info in current.items():
+                kind = info.get("agent")
+                if kind not in {"codex", "claude"} or tid in agents.values():
+                    continue
+                suffix = hashlib.sha256(tid.encode()).hexdigest()[:8]
+                alias = f"{kind}-{suffix}"
+                if alias not in agents:
+                    visible[alias] = info
+        return visible
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{43,}", token):
         raise ValueError(
@@ -76,6 +87,8 @@ def create_app(
         }
 
     def target(agent, writing=False):
+        if agent not in agents and discovery != "read":
+            raise ValueError("Screen not shared")
         info = available().get(agent)
         if info is None:
             raise ValueError("Agent not available")
