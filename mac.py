@@ -6,6 +6,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import uvicorn
@@ -32,13 +33,33 @@ def install():
         "ThrottleInterval": 15,
         "StandardErrorPath": str(directory / "server.log"),
     }
-    plist.write_bytes(plistlib.dumps(job))
     domain = f"gui/{os.getuid()}"
-    subprocess.run(
-        ["launchctl", "bootout", f"{domain}/{label}"],
-        check=False,
-        stderr=subprocess.DEVNULL,
-    )
+    service = f"{domain}/{label}"
+
+    def loaded():
+        return (
+            subprocess.run(
+                ["launchctl", "print", service],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+
+    data = plistlib.dumps(job)
+    if loaded():
+        if plist.exists() and plist.read_bytes() == data:
+            subprocess.run(["launchctl", "kickstart", "-k", service], check=True)
+            return
+        subprocess.run(["launchctl", "bootout", service], check=True)
+        for _ in range(50):
+            if not loaded():
+                break
+            time.sleep(0.1)
+        else:
+            raise SystemExit("Previous launch agent has not stopped")
+    plist.write_bytes(data)
     subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
 
 
