@@ -1,0 +1,222 @@
+import asyncio
+import base64
+import hashlib
+import secrets
+from contextlib import asynccontextmanager
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+import oauth
+import remote
+
+HOST = "work.example.org"
+BASE = f"https://{HOST}"
+RESOURCE = BASE + "/mcp"
+CLIENT = "https://client.example.org/client.json"
+CALLBACK = "https://client.example.org/callback/"
+
+
+@asynccontextmanager
+async def service(path, **overrides):
+    app = remote.application(
+        path,
+        HOST,
+        CLIENT,
+        CALLBACK,
+        {
+            "machine": "work",
+            "tool_prefix": "work",
+            "discovery": "read",
+            "session_send": ["codex", "claude"],
+            "agents": {},
+        }
+        | overrides,
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=BASE
+        ) as http,
+    ):
+        yield http
+
+
+def test_원격_도구는_인증을_요구하고_공개된_주소로만_인증한다(tmp_path):
+    async def check():
+        async with service(tmp_path) as http:
+            for headers in ({}, {"Authorization": "Bearer wrong"}):
+                result = await http.post("/mcp", headers=headers)
+                assert result.status_code == 401
+                assert (
+                    BASE + "/.well-known/oauth-protected-resource/mcp"
+                    in result.headers["www-authenticate"]
+                )
+            metadata = await http.get("/.well-known/oauth-protected-resource/mcp")
+            assert metadata.json()["resource"] == RESOURCE
+            assert metadata.json()["scopes_supported"] == ["read", "send"]
+            assert (
+                await http.get(
+                    "/.well-known/oauth-authorization-server",
+                    headers={"Host": "evil.test"},
+                )
+            ).status_code == 400
+
+    asyncio.run(check())
+
+
+async def grant(http, path, scope="read", client=CLIENT):
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .decode()
+        .rstrip("=")
+    )
+    params = {
+        "client_id": client,
+        "redirect_uri": CALLBACK,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "state",
+        "scope": scope,
+        "resource": RESOURCE,
+        "response_type": "code",
+    }
+    result = await http.get("/authorize", params=params)
+    url = result.headers["location"]
+    assert url.startswith(BASE + "/approve/")
+    headers = {"Origin": BASE}
+    assert (
+        await http.post(url, data={"key": "bad"}, headers=headers)
+    ).status_code == 403
+    key = oauth.pair(path, send="send" in scope)
+    assert (
+        await http.post(url, data={"key": key}, headers={"Origin": "https://evil.test"})
+    ).status_code == 403
+    redirect = await http.post(url, data={"key": key}, headers=headers)
+    assert redirect.status_code == 303
+    assert redirect.headers["location"].startswith(CALLBACK + "?")
+    query = parse_qs(urlsplit(redirect.headers["location"]).query)
+    assert query["state"] == ["state"]
+    second = await http.get("/authorize", params=params)
+    assert (
+        await http.post(second.headers["location"], data={"key": key}, headers=headers)
+    ).status_code == 403
+    return {
+        "client_id": client,
+        "redirect_uri": CALLBACK,
+        "code": query["code"][0],
+        "code_verifier": verifier,
+        "resource": RESOURCE,
+        "grant_type": "authorization_code",
+    }
+
+
+def test_승인_코드는_일회용이고_읽기_토큰으로_전송할_수_없다(tmp_path):
+    async def check():
+        async with service(tmp_path) as http:
+            data = await grant(http, tmp_path)
+            for change in (
+                {"code_verifier": "a" * 43},
+                {"resource": BASE + "/other"},
+            ):
+                assert (
+                    await http.post("/token", data=data | change)
+                ).status_code == 400
+            token = (await http.post("/token", data=data)).json()
+            assert token["scope"] == "read"
+            assert (await http.post("/token", data=data)).status_code == 400
+            http.headers["Authorization"] = "Bearer " + token["access_token"]
+            async with (
+                streamable_http_client(RESOURCE, http_client=http) as (r, w, _),
+                ClientSession(r, w) as client,
+            ):
+                await client.initialize()
+                result = await client.call_tool(
+                    "work_send",
+                    {"agent": "fake", "message": "check", "request_id": "one"},
+                )
+                assert result.isError and "send scope" in result.content[0].text
+
+    asyncio.run(check())
+
+
+def test_등록된_콜백만_허용하고_갱신과_폐기_후_이전_토큰은_거부한다(tmp_path):
+    async def check():
+        async with service(tmp_path) as http:
+            meta = (await http.get("/.well-known/oauth-authorization-server")).json()
+            assert "none" in meta["token_endpoint_auth_methods_supported"]
+            body = {
+                "redirect_uris": [CALLBACK],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_method": "none",
+            }
+            assert (
+                await http.post(
+                    "/register", json=body | {"redirect_uris": [CALLBACK + "evil"]}
+                )
+            ).status_code == 400
+            registration = await http.post("/register", json=body)
+            client = registration.json()["client_id"]
+            data = await grant(http, tmp_path, "read send", client)
+            tokens = (await http.post("/token", data=data)).json()
+            assert tokens["scope"] == "read send"
+            refresh = {
+                "client_id": client,
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "resource": RESOURCE,
+            }
+        async with service(tmp_path) as http:
+            rotated = (await http.post("/token", data=refresh)).json()
+            assert rotated["scope"] == "read send"
+            assert (await http.post("/token", data=refresh)).status_code == 400
+            oauth.revoke(tmp_path)
+            assert (
+                await http.post(
+                    "/token",
+                    data=refresh | {"refresh_token": rotated["refresh_token"]},
+                )
+            ).status_code == 401
+            for value in (tokens, rotated):
+                assert (
+                    await http.post(
+                        "/mcp",
+                        headers={"Authorization": "Bearer " + value["access_token"]},
+                    )
+                ).status_code == 401
+
+    asyncio.run(check())
+
+
+pytest_plugins = ["test_server"]
+
+
+def test_승인한_연결에서만_격리된_Herdr에_전송하고_읽는다(isolated, tmp_path):
+    async def check():
+        async with service(
+            tmp_path,
+            session=isolated["session"],
+            agents=isolated["agents"],
+            writable=["wiki"],
+        ) as http:
+            data = await grant(http, tmp_path, "read send")
+            tokens = (await http.post("/token", data=data)).json()
+            http.headers["Authorization"] = "Bearer " + tokens["access_token"]
+            async with (
+                streamable_http_client(RESOURCE, http_client=http) as (r, w, _),
+                ClientSession(r, w) as client,
+            ):
+                await client.initialize()
+                result = await client.call_tool(
+                    "work_send",
+                    {"agent": "wiki", "message": "isolated", "request_id": "one"},
+                )
+                assert result.structuredContent["delivery"] == "submitted"
+                from test_server import expect_reply
+
+                await expect_reply(client, "reply 1: isolated", read="work_read")
+
+    asyncio.run(check())

@@ -68,7 +68,38 @@ python3 -m venv .venv
 > **URL 자체가 인증 키**다. 저장소·채팅·로그에 남기지 않는다.
 
 <details>
-<summary><strong>외부 클라이언트 연결 · HTTPS</strong></summary>
+<summary><strong>독립 원격 연결 · OAuth + HTTPS</strong></summary>
+
+```text
+클라이언트 ── HTTPS ──▶ 이 맥의 Funnel ──▶ 127.0.0.1:8042 ──▶ Herdr
+이 맥의 앱 ─────────────────────────────▶ 127.0.0.1:8040 ──▶ Herdr
+```
+
+`public_host`는 `null`로 유지한다. 이 맥의 공유 범위가 원격에도 적용된다. 화면과 메시지 전송을 외부에 허용할 수 있는지 확인한다. 기존 443 설정이 있으면 중단한다.
+
+```sh
+tailscale serve status
+tailscale funnel status
+host=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+.venv/bin/python remote.py install "$host" "$CLIENT_ID_URL" "$CALLBACK_URL"
+tailscale funnel --bg --https=443 http://127.0.0.1:8042
+echo "https://$host/mcp"
+```
+
+| 단계 | 동작 |
+| --- | --- |
+| 클라이언트 | 공개 OAuth 클라이언트의 메타데이터 URL과 정확한 HTTPS 콜백 하나를 위 변수에 지정한다. PKCE S256과 resource가 필요하다. |
+| 연결 | 마지막 줄의 URL로 OAuth 연결을 시작한다. 승인 페이지의 콜백과 권한을 확인한다. |
+| 읽기 | `.venv/bin/python remote.py pair \| pbcopy` → 5분 안에 승인 페이지에 붙여넣기 |
+| 읽기 + 전송 | `.venv/bin/python remote.py pair --send \| pbcopy` → `read send` 요청 승인 |
+| 폐기 | `.venv/bin/python remote.py revoke` → 승인 코드와 모든 토큰 무효화 |
+
+한 번에 한 연결을 유지한다. 액세스 토큰은 15분, 자동 갱신은 최초 승인 후 최대 30일간 유효하다. 설정 변경 후 설치 명령을 다시 실행한다. 전용 Funnel을 닫을 때는 `tailscale funnel --https=443 off`를 쓴다.
+
+</details>
+
+<details>
+<summary><strong>비밀 URL로 외부 연결 · HTTPS</strong></summary>
 
 아래는 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 예시다.
 
@@ -144,11 +175,11 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 | 대상 | 설정 파일에서 변경할 항목 | 동작 |
 | --- | --- | --- |
 | Codex | `"discovery": "read", "session_send": ["codex"]` | 작업 중에도 `codex queue`로 예약 |
-| Codex + Claude Code · 로컬 | `"discovery": "read", "session_send": ["codex", "claude"]` | Claude는 입력 대기 확인 후 `herdr agent prompt` |
+| Codex + Claude Code · 로컬 또는 OAuth | `"discovery": "read", "session_send": ["codex", "claude"]` | Claude는 입력 대기 확인 후 `herdr agent prompt` |
 | 자동 전송 권한 해제 | `"session_send": []` | 명시적 `writable` 목록만 유지 |
 
 > [!WARNING]
-> URL 보유자가 해당 대화의 권한으로 작업을 지시할 수 있다. `read`는 다른 에이전트의 화면도 공유한다. Claude 전송은 로컬 전용이다. 해당 포트를 외부로 전달하지 않는다.
+> URL 보유자가 해당 대화의 권한으로 작업을 지시할 수 있다. `read`는 다른 에이전트의 화면도 공유한다. Claude 전송을 사용하는 경우 외부 연결은 OAuth로만 허용한다. 8040 포트를 외부로 전달하지 않는다.
 
 `herdr integration status` → 대화 ID 연동 확인 → 설정 저장 → `.venv/bin/python mac.py install` → 클라이언트 도구 새로고침
 

@@ -109,10 +109,18 @@ def deliver_once(destination, message, request_id, receipts, lock, prepare):
         return {"receipt": request_id, "delivery": delivery}
 
 
-def create_app(
+def create_app(*, machine, token, public_host=None, **config):
+    if public_host and "claude" in (config.get("session_send") or ()):
+        raise ValueError("Claude prompts require a local endpoint")
+    server = mcp_server(machine, token, public_host)
+    register_tools(server, machine=machine, public_host=public_host, **config)
+    return server.streamable_http_app()
+
+
+def register_tools(
+    server,
     *,
     machine,
-    token,
     agents,
     tool_prefix="",
     public_host=None,
@@ -122,6 +130,7 @@ def create_app(
     discovery="off",
     session_send=(),
     session_aliases=None,
+    may_send=lambda: True,
 ):
     validate_names(machine, tool_prefix)
     prefix = f"{tool_prefix}_" if tool_prefix else ""
@@ -132,8 +141,6 @@ def create_app(
         kind not in ("codex", "claude") for kind in session_send
     ):
         raise ValueError("Invalid session_send")
-    if public_host and "claude" in session_send:
-        raise ValueError("Claude prompts require a local endpoint")
     if session_send and discovery != "read":
         raise ValueError("Session delivery requires read discovery")
     if session_aliases is None:
@@ -225,8 +232,6 @@ def create_app(
                 visible[alias] = info
         return visible
 
-    server = mcp_server(machine, token, public_host)
-
     def checked_process(info):
         process = herdr("pane", "process-info", "--pane", info["pane_id"])[
             "process_info"
@@ -271,10 +276,14 @@ def create_app(
             except ValueError:
                 continue
             states[alias] = info["agent_status"]
-            if session_send and (
-                dedicated_ready(alias, info, pid, shell_pid)
-                if alias in agents
-                else can_send(info)
+            if (
+                session_send
+                and may_send()
+                and (
+                    dedicated_ready(alias, info, pid, shell_pid)
+                    if alias in agents
+                    else can_send(info)
+                )
             ):
                 sendable.append(alias)
         result = {"machine": machine, "agents": states}
@@ -331,6 +340,8 @@ def create_app(
         @offload
         def send(agent: str, message: str, request_id: str) -> dict[str, object]:
             """Send only on explicit request. Use the exact status alias. Reuse request_id for retries. Queued means accepted, not completed."""
+            if not may_send():
+                raise ValueError("Missing send scope")
             if session_send and agent not in agents:
                 info = available().get(agent)
                 thread = session_id(info) if info else None
@@ -377,5 +388,3 @@ def create_app(
             return deliver_once(
                 agents[agent], message, request_id, receipts, lock, prepare
             )
-
-    return server.streamable_http_app()
