@@ -22,7 +22,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 SCOPES = ["read", "send"]
 PRIVATE = {
     "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
 }
 
@@ -146,6 +146,10 @@ class Provider:
             rights = (
                 "화면 읽기 및 기존 대화에 작업 지시 전송" if sending else "화면 읽기"
             )
+            if sending and not params.scopes:
+                rights = (
+                    "화면 읽기 · 전송용 코드로 승인하면 기존 대화에 작업 지시도 전송"
+                )
             return HTMLResponse(
                 f"""<!doctype html><html lang="ko"><meta charset="utf-8">
             <title>Herdr MCP</title><h1>Herdr MCP 연결 승인</h1>
@@ -161,6 +165,9 @@ class Provider:
         with storage(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
             approval = lookup(db, "pair", key)
+            if approval and not approval["send"] and not params.scopes:
+                scopes = ["read"]
+                sending = False
             if (
                 not approval
                 or (sending and not approval["send"])
@@ -168,7 +175,8 @@ class Provider:
             ):
                 return Response(status_code=403)
             db.execute(
-                "DELETE FROM grants WHERE kind='pair' OR expires<=?", (time.time(),)
+                "DELETE FROM grants WHERE kind IN ('pair','code','access','refresh') OR expires<=?",
+                (time.time(),),
             )
             expires = time.time() + 60
             code = save(
@@ -207,7 +215,10 @@ class Provider:
             now = int(time.time())
             expiry = now + 30 * 86400 if kind == "code" else data["expires_at"]
             if kind == "code":
-                db.execute("DELETE FROM grants WHERE kind IN ('access','refresh')")
+                db.execute(
+                    "UPDATE grants SET expires=? WHERE kind='client' AND digest=?",
+                    (now + 31 * 86400, digest(client.client_id)),
+                )
             db.execute("DELETE FROM grants WHERE expires<=?", (now,))
             info = {
                 "client_id": client.client_id,

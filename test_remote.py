@@ -84,13 +84,22 @@ async def grant(http, path, scope="read", client=CLIENT):
         "resource": RESOURCE,
         "response_type": "code",
     }
+    if not scope:
+        del params["scope"]
     result = await http.get("/authorize", params=params)
     url = result.headers["location"]
     assert url.startswith(BASE + "/approve/")
+    page = await http.get(url)
+    assert page.headers["referrer-policy"] == "same-origin"
     headers = {"Origin": BASE}
     assert (
         await http.post(url, data={"key": "bad"}, headers=headers)
     ).status_code == 403
+    if "send" in scope:
+        reader = oauth.pair(path)
+        assert (
+            await http.post(url, data={"key": reader}, headers=headers)
+        ).status_code == 403
     key = oauth.pair(path, send="send" in scope)
     assert (
         await http.post(url, data={"key": key}, headers={"Origin": "https://evil.test"})
@@ -114,7 +123,7 @@ async def grant(http, path, scope="read", client=CLIENT):
     }
 
 
-def test_승인_코드는_일회용이고_읽기_토큰으로_전송할_수_없다(tmp_path):
+def test_승인_코드는_지정한_서버에서_PKCE_검증_후_한번만_교환한다(tmp_path):
     async def check():
         async with service(tmp_path) as http:
             data = await grant(http, tmp_path)
@@ -128,17 +137,6 @@ def test_승인_코드는_일회용이고_읽기_토큰으로_전송할_수_없�
             token = (await http.post("/token", data=data)).json()
             assert token["scope"] == "read"
             assert (await http.post("/token", data=data)).status_code == 400
-            http.headers["Authorization"] = "Bearer " + token["access_token"]
-            async with (
-                streamable_http_client(RESOURCE, http_client=http) as (r, w, _),
-                ClientSession(r, w) as client,
-            ):
-                await client.initialize()
-                result = await client.call_tool(
-                    "work_send",
-                    {"agent": "fake", "message": "check", "request_id": "one"},
-                )
-                assert result.isError and "send scope" in result.content[0].text
 
     asyncio.run(check())
 
@@ -202,6 +200,27 @@ def test_승인한_연결에서만_격리된_Herdr에_전송하고_읽는다(iso
             agents=isolated["agents"],
             writable=["wiki"],
         ) as http:
+            data = await grant(http, tmp_path)
+            reader = (await http.post("/token", data=data)).json()
+            http.headers["Authorization"] = "Bearer " + reader["access_token"]
+            async with (
+                streamable_http_client(RESOURCE, http_client=http) as (r, w, _),
+                ClientSession(r, w) as client,
+            ):
+                await client.initialize()
+                assert (await client.call_tool("work_status")).structuredContent[
+                    "sendable"
+                ] == []
+                result = await client.call_tool(
+                    "work_send",
+                    {"agent": "wiki", "message": "blocked", "request_id": "zero"},
+                )
+                assert result.isError
+                screen = (
+                    await client.call_tool("work_read", {"agent": "wiki"})
+                ).structuredContent["screen"]
+                assert "agent online" in screen and "blocked" not in screen
+            del http.headers["Authorization"]
             data = await grant(http, tmp_path, "read send")
             tokens = (await http.post("/token", data=data)).json()
             http.headers["Authorization"] = "Bearer " + tokens["access_token"]
@@ -218,5 +237,34 @@ def test_승인한_연결에서만_격리된_Herdr에_전송하고_읽는다(iso
                 from test_server import expect_reply
 
                 await expect_reply(client, "reply 1: isolated", read="work_read")
+
+    asyncio.run(check())
+
+
+def test_다시_승인하면_이전_토큰과_교환_전_코드_모두_무효화된다(tmp_path):
+    async def check():
+        async with service(tmp_path) as http:
+            data = await grant(http, tmp_path, "read send")
+            old = (await http.post("/token", data=data)).json()
+            delayed = await grant(http, tmp_path, "read send")
+            latest = await grant(http, tmp_path, "")
+            assert (await http.post("/token", data=latest)).json()["scope"] == "read"
+            assert (
+                await http.post(
+                    "/mcp", headers={"Authorization": "Bearer " + old["access_token"]}
+                )
+            ).status_code == 401
+            assert (
+                await http.post(
+                    "/token",
+                    data={
+                        "grant_type": "refresh_token",
+                        "client_id": CLIENT,
+                        "resource": RESOURCE,
+                        "refresh_token": old["refresh_token"],
+                    },
+                )
+            ).status_code == 400
+            assert (await http.post("/token", data=delayed)).status_code == 400
 
     asyncio.run(check())

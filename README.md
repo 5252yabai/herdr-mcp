@@ -8,7 +8,7 @@ Herdr에서 이미 열어 둔 대화를 찾고, 화면을 읽고, 후속 메시�
 | --- | --- |
 | `status()` | 머신 이름 · 에이전트 상태 · 자동 전송 허용 시 `sendable` |
 | `read(agent)` | 화면 끝 2,000자 |
-| `send(agent, message, request_id)` | 전송 상태 · 쓰기 허용 시에만 표시 |
+| `send(agent, message, request_id)` | 전송 상태 · 서버에 전송 설정이 있으면 표시 · OAuth 전송은 `send` 권한 필요 |
 
 > “진행 중인 작업을 요약해 줘. 그중 문서 작업을 하는 대화에 ‘설치 예시도 추가해 줘’라고 전달해.”
 
@@ -90,11 +90,11 @@ echo "https://$host/mcp"
 | --- | --- |
 | 클라이언트 | 공개 OAuth 클라이언트의 메타데이터 URL과 정확한 HTTPS 콜백 하나를 위 변수에 지정한다. PKCE S256과 resource가 필요하다. |
 | 연결 | 마지막 줄의 URL로 OAuth 연결을 시작한다. 승인 페이지의 콜백과 권한을 확인한다. |
-| 읽기 | `.venv/bin/python remote.py pair \| pbcopy` → 5분 안에 승인 페이지에 붙여넣기 |
+| 읽기 | `.venv/bin/python remote.py pair \| pbcopy` → 5분 안에 승인 페이지에 붙여넣기 · `read` 요청 또는 범위 생략 |
 | 읽기 + 전송 | `.venv/bin/python remote.py pair --send \| pbcopy` → `read send` 요청 승인 |
 | 폐기 | `.venv/bin/python remote.py revoke` → 승인 코드와 모든 토큰 무효화 |
 
-한 번에 한 연결을 유지한다. 액세스 토큰은 15분, 자동 갱신은 최초 승인 후 최대 30일간 유효하다. 설정 변경 후 설치 명령을 다시 실행한다. 전용 Funnel을 닫을 때는 `tailscale funnel --https=443 off`를 쓴다.
+범위를 생략하면 발급한 코드로 권한을 정한다. 새로 승인하면 이전 연결이 끊어진다. 액세스 토큰은 15분, 자동 갱신은 최초 승인 후 최대 30일간 유효하다. 설정 변경 후 설치 명령을 다시 실행한다. 전용 Funnel을 닫을 때는 `tailscale funnel --https=443 off`를 쓴다.
 
 </details>
 
@@ -150,6 +150,8 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 
 **로그인 시 자동 실행 · 설정 변경 반영** → `.venv/bin/python mac.py install`
 
+OAuth도 사용하면 권한 변경 후 `remote.py install` 명령도 같은 인자로 다시 실행한다.
+
 <details>
 <summary><strong>세션 하나만 공유하기</strong></summary>
 
@@ -181,7 +183,7 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 > [!WARNING]
 > URL 보유자가 해당 대화의 권한으로 작업을 지시할 수 있다. `read`는 다른 에이전트의 화면도 공유한다. Claude 전송을 사용하는 경우 외부 연결은 OAuth로만 허용한다. 8040 포트를 외부로 전달하지 않는다.
 
-`herdr integration status` → 대화 ID 연동 확인 → 설정 저장 → `.venv/bin/python mac.py install` → 클라이언트 도구 새로고침
+`herdr integration status` → 대화 ID 연동 확인 → 설정 저장 → 사용하는 각 서비스 재설치 → 클라이언트 도구 새로고침
 
 - Codex는 `codex queue --help` 지원 필요. Claude는 Herdr 0.9.0에서 확인한 `agent prompt`와 Claude의 로컬 세션 정보가 필요하다.
 - 시작·종료·대화 전환은 다음 조회에 반영된다. ID가 없거나 승인 대기 중이면 자동 전송할 수 없다. 여러 탭에 동시에 열린 같은 대화는 목록에서 제외한다. 셸에 대신 입력하지 않는다.
