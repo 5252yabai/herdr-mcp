@@ -623,7 +623,7 @@ def test_자동_별칭이_충돌하면_임의로_화면을_선택하지_않는�
     asyncio.run(check())
 
 
-def test_자동_검색은_재시작_없이_새_Claude와_종료를_반영하고_등록한_Codex만_쓸_수_있다(
+def test_자동_검색은_재시작_없이_새_Claude와_종료를_반영하고_등록한_Codex에_전송할_수_있다(
     writable, tmp_path
 ):
     command = ["herdr", "--session", writable["session"]]
@@ -716,8 +716,9 @@ def test_종류를_따로_설정하지_않아도_Herdr_에이전트를_찾고_�
     asyncio.run(check())
 
 
-def test_에이전트로_사칭한_셸은_등록해도_조회하거나_입력할_수_없다(
-    writable, tmp_path, monkeypatch
+@pytest.mark.parametrize("mode", ["off", "status", "read"])
+def test_등록된_셸도_목록에서_숨기고_읽기와_전송을_차단한다(
+    writable, tmp_path, monkeypatch, mode
 ):
     info = {
         "agent": "zsh",
@@ -730,6 +731,7 @@ def test_에이전트로_사칭한_셸은_등록해도_조회하거나_입력할
         tmp_path,
         monkeypatch,
         f"""
+"agent explain") echo '{{"agent":"zsh","manifest_source":"local"}}'; exit 0;;
 "agent list") echo '{json.dumps({"result": {"agents": [info]}})}'; exit 0;;
 "pane process-info") echo '{json.dumps({"result": {"process_info": proc}})}'; exit 0;;
 "agent read") echo '{{"result":{{"read":{{"text":"private"}}}}}}'; exit 0;;
@@ -738,7 +740,7 @@ def test_에이전트로_사칭한_셸은_등록해도_조회하거나_입력할
     )
 
     async def check():
-        async with connect(dict(writable, discovery="read")) as client:
+        async with connect(dict(writable, discovery=mode)) as client:
             assert (await client.call_tool("home_status")).structuredContent[
                 "agents"
             ] == {}
@@ -772,7 +774,7 @@ def test_표시명과_실행_파일명이_달라도_Herdr가_같은_에이전트
     asyncio.run(check())
 
 
-def test_런타임이_실행한_스크립트도_Herdr의_판별과_일치해야_한다(
+def test_실행한_스크립트가_Herdr의_판별과_일치할_때만_목록에_표시한다(
     isolated, tmp_path, monkeypatch
 ):
     info = {

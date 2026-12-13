@@ -51,6 +51,19 @@ def create_app(
 
     def detected_label(process):
         name = process["name"]
+        if name.lower().lstrip("-") in {
+            "sh",
+            "bash",
+            "zsh",
+            "fish",
+            "dash",
+            "ksh",
+            "csh",
+            "tcsh",
+            "nu",
+            "pwsh",
+        }:
+            return None
         argv = process.get("argv") or []
         if name in {"node", "bun", "python", "python3"}:
             if len(argv) < 2 or argv[1].startswith("-"):
@@ -123,11 +136,10 @@ def create_app(
         """List current coding agent aliases and states. Use the exact alias for screen reads."""
         states = {}
         for alias, info in available().items():
-            if discovery != "off":
-                try:
-                    checked_process(info)
-                except ValueError:
-                    continue
+            try:
+                checked_process(info)
+            except ValueError:
+                continue
             states[alias] = info["agent_status"]
         return {"machine": machine, "agents": states}
 

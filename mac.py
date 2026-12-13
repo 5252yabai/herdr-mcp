@@ -69,7 +69,13 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     init = commands.add_parser("init")
     init.add_argument("machine", choices=["home", "work"])
-    for command in ("serve", "install", "url", "rotate"):
+    url = commands.add_parser("url")
+    url.add_argument(
+        "--local",
+        action="store_true",
+        help="Use the loopback address even with a public host configured",
+    )
+    for command in ("serve", "install", "rotate"):
         commands.add_parser(command)
     args = parser.parse_args()
     if args.action == "init":
@@ -102,9 +108,9 @@ def main():
     if args.action == "install":
         install()
     elif args.action == "url":
-        if not config["public_host"]:
-            raise SystemExit("Set public_host to your HTTPS hostname first")
-        print(f"https://{config['public_host']}/{token}/mcp")
+        host = config["public_host"]
+        base = "http://127.0.0.1:8040" if args.local or not host else f"https://{host}"
+        print(f"{base}/{token}/mcp")
     else:
         uvicorn.run(
             app,
