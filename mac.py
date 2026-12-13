@@ -4,6 +4,7 @@ import os
 import plistlib
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import uvicorn
 
-from server import create_app
+from server import create_app, validate_names
 
 directory = Path.home() / ".config" / "herdr-mcp"
 settings = directory / "config.json"
@@ -68,7 +69,12 @@ def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
     init = commands.add_parser("init")
-    init.add_argument("machine", choices=["home", "work"])
+    init.add_argument(
+        "machine", nargs="?", help="machine alias (default: short hostname)"
+    )
+    init.add_argument(
+        "--prefix", default="", help="optional tool prefix, e.g. lab for lab_status"
+    )
     url = commands.add_parser("url")
     url.add_argument(
         "--local",
@@ -79,9 +85,19 @@ def main():
         commands.add_parser(command)
     args = parser.parse_args()
     if args.action == "init":
+        machine = (
+            args.machine
+            if args.machine is not None
+            else socket.gethostname().split(".")[0]
+        )
+        try:
+            validate_names(machine, args.prefix)
+        except ValueError as error:
+            parser.error(str(error))
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         config = {
-            "machine": args.machine,
+            "machine": machine,
+            "tool_prefix": args.prefix,
             "session": "default",
             "discovery": "off",
             "agents": {},
@@ -98,12 +114,11 @@ def main():
         return
     config = json.loads(settings.read_text())
     token = (directory / "secret").read_text().strip()
-    if (
-        config["machine"] not in ("home", "work")
-        or not isinstance(config["writable"], list)
-        or not set(config["writable"]).issubset(config["agents"])
+    config.setdefault("tool_prefix", config["machine"])
+    if not isinstance(config["writable"], list) or not set(config["writable"]).issubset(
+        config["agents"]
     ):
-        raise SystemExit("Check machine and writable aliases")
+        raise SystemExit("Check writable aliases")
     app = create_app(**config, token=token, receipts=directory / "deliveries.sqlite")
     if args.action == "install":
         install()
