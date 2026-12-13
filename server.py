@@ -159,6 +159,17 @@ def create_app(
             states[alias] = info["agent_status"]
         return {"machine": machine, "agents": states}
 
+    def ready_for_input(info):
+        if info["agent_status"] != "done":
+            return info["agent_status"] == "idle"
+        state = herdr("agent", "explain", info["pane_id"], "--json")
+        return (
+            state.get("state") == "idle"
+            and state.get("visible_idle") is True
+            and state.get("visible_blocker") is False
+            and state.get("visible_working") is False
+        )
+
     def target(agent, writing=False):
         if agent not in agents and discovery != "read":
             raise ValueError("Screen not shared")
@@ -168,7 +179,7 @@ def create_app(
         process = checked_process(info)
         if writing and (
             agent not in writable
-            or info["agent_status"] != "idle"
+            or not ready_for_input(info)
             or process["foreground_processes"][0]["pid"] != process["shell_pid"]
         ):
             raise ValueError(

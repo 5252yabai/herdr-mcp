@@ -149,7 +149,7 @@ herdr agent start mcp-wiki --cwd "$PWD" --no-focus -- codex
 
 | `send` 입력 | 조건 |
 | --- | --- |
-| `agent` | 직접 등록한 전용 세션 · `idle` |
+| `agent` | 직접 등록한 전용 세션 · `idle` 또는 `done` 후 입력 대기 확인 |
 | `message` | 한 줄 1,000자 이내 · Enter 자동 입력 |
 | `request_id` | 영문·숫자·`_`·`-` 1~64자 · 재시도 시 같은 ID |
 

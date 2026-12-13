@@ -877,3 +877,38 @@ def test_실행한_스크립트가_Herdr의_판별과_일치할_때만_목록에
             assert (await client.call_tool("status")).structuredContent["agents"] == {}
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_완료된_세션은_다시_입력을_기다릴_때만_전송할_수_있다(
+    writable, tmp_path, monkeypatch, blocked
+):
+    command = ["herdr", "--session", writable["session"], "agent", "list"]
+    listing = json.loads(subprocess.check_output(command))
+    for agent in listing["result"]["agents"]:
+        agent["agent_status"] = "done"
+    state = {
+        "state": "idle",
+        "visible_idle": True,
+        "visible_blocker": blocked,
+        "visible_working": False,
+    }
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") echo '{json.dumps(listing)}'; exit 0;;
+"agent explain") if test "$5" != "--file"; then echo '{json.dumps(state)}'; exit 0; fi;;
+""",
+    )
+
+    async def check():
+        async with connect(writable) as client:
+            result = await client.call_tool(
+                "send", {"agent": "wiki", "message": "next", "request_id": "after"}
+            )
+            assert result.isError == blocked
+            if not blocked:
+                await expect_reply(client, "reply 1: next")
+
+    asyncio.run(check())
