@@ -78,7 +78,7 @@ def test_안전하지_않은_비밀키로는_시작할_수_없다(config, token)
 
 
 @pytest.fixture
-def isolated(config, tmp_path):
+def isolated(config, tmp_path, request):
     name = "mcp-" + secrets.token_hex(6)
     command = ["herdr", "--session", name]
 
@@ -87,7 +87,8 @@ def isolated(config, tmp_path):
             [*command, *args], text=True, stderr=subprocess.DEVNULL
         )
 
-    program = tmp_path / "codex"
+    label, binary = getattr(request, "param", ("codex", "codex"))
+    program = tmp_path / binary
     subprocess.run(
         ["cc", "-x", "c", "-", "-o", program],
         check=True,
@@ -124,7 +125,7 @@ int main(void) {
             "--source",
             "fixture",
             "--agent",
-            "codex",
+            label,
             "--state",
             "idle",
         )
@@ -695,5 +696,121 @@ def test_수동_별칭과_자동_별칭이_충돌하면_수동_등록이_우선�
                 "agents": {},
             }
             assert (await client.call_tool("home_read", {"agent": alias})).isError
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("isolated", [("gemini", "gemini")], indirect=True)
+def test_종류를_따로_설정하지_않아도_Herdr_에이전트를_찾고_읽을_수_있다(isolated):
+    async def check():
+        async with connect(dict(isolated, agents={}, discovery="read")) as client:
+            result = await client.call_tool("home_status")
+            (alias,) = result.structuredContent["agents"]
+            assert alias.startswith("gemini-")
+            screen = await client.call_tool("home_read", {"agent": alias})
+            assert screen.structuredContent == {
+                "agent": alias,
+                "screen": "agent online",
+            }
+
+    asyncio.run(check())
+
+
+def test_에이전트로_사칭한_셸은_등록해도_조회하거나_입력할_수_없다(
+    writable, tmp_path, monkeypatch
+):
+    info = {
+        "agent": "zsh",
+        "terminal_id": writable["agents"]["wiki"],
+        "pane_id": "fake",
+        "agent_status": "idle",
+    }
+    proc = {"shell_pid": 2, "foreground_processes": [{"pid": 2, "name": "zsh"}]}
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") echo '{json.dumps({"result": {"agents": [info]}})}'; exit 0;;
+"pane process-info") echo '{json.dumps({"result": {"process_info": proc}})}'; exit 0;;
+"agent read") echo '{{"result":{{"read":{{"text":"private"}}}}}}'; exit 0;;
+"pane run") exit 0;;
+""",
+    )
+
+    async def check():
+        async with connect(dict(writable, discovery="read")) as client:
+            assert (await client.call_tool("home_status")).structuredContent[
+                "agents"
+            ] == {}
+            assert (await client.call_tool("home_read", {"agent": "wiki"})).isError
+            assert (
+                await client.call_tool(
+                    "home_send",
+                    {"agent": "wiki", "message": "test", "request_id": "fake"},
+                )
+            ).isError
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("isolated", [("cursor", "cursor-agent")], indirect=True)
+def test_표시명과_실행_파일명이_달라도_Herdr가_같은_에이전트로_확인하면_전송한다(
+    writable,
+):
+    async def check():
+        async with connect(writable) as client:
+            response = await client.call_tool(
+                "home_send",
+                {"agent": "wiki", "message": "hello", "request_id": "alias"},
+            )
+            assert response.structuredContent == {
+                "receipt": "alias",
+                "delivery": "submitted",
+            }
+            await expect_reply(client, "home", "reply 1: hello")
+
+    asyncio.run(check())
+
+
+def test_런타임이_실행한_스크립트도_Herdr의_판별과_일치해야_한다(
+    isolated, tmp_path, monkeypatch
+):
+    info = {
+        "agent": "gemini",
+        "terminal_id": "term_one",
+        "pane_id": "p1",
+        "agent_status": "idle",
+    }
+    proc = {
+        "shell_pid": 1,
+        "foreground_processes": [
+            {"pid": 3, "name": "node", "argv": ["node", "/opt/bin/gemini.js"]}
+        ],
+    }
+    procfile = tmp_path / "process.json"
+
+    def update():
+        procfile.write_text(json.dumps({"result": {"process_info": proc}}))
+
+    update()
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") echo '{json.dumps({"result": {"agents": [info]}})}'; exit 0;;
+"pane process-info") cat {shlex.quote(str(procfile))}; exit 0;;
+""",
+    )
+
+    async def check():
+        async with connect(dict(isolated, agents={}, discovery="read")) as client:
+            result = await client.call_tool("home_status")
+            (alias,) = result.structuredContent["agents"]
+            assert alias.startswith("gemini-")
+            proc["foreground_processes"][0]["argv"] = ["node", "other.js", "gemini"]
+            update()
+            assert (await client.call_tool("home_status")).structuredContent[
+                "agents"
+            ] == {}
 
     asyncio.run(check())

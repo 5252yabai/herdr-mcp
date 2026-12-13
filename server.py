@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import closing
 from functools import wraps
+from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -41,10 +42,32 @@ def create_app(
             output = subprocess.check_output(
                 cmd, text=True, timeout=4, stderr=subprocess.DEVNULL
             )
+            if args[:2] == ("agent", "explain"):
+                return json.loads(output)
             if args[:2] != ("pane", "run"):
                 return json.loads(output)["result"]
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             raise RuntimeError("Herdr unavailable") from None
+
+    def detected_label(process):
+        name = process["name"]
+        argv = process.get("argv") or []
+        if name in {"node", "bun", "python", "python3"}:
+            if len(argv) < 2 or argv[1].startswith("-"):
+                return None
+            script = Path(argv[1])
+            name = (
+                script.stem
+                if script.suffix in {".js", ".mjs", ".cjs", ".py"}
+                else script.name
+            )
+
+        if not name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+            return None
+        report = herdr(
+            "agent", "explain", "--file", "/dev/null", "--agent", name, "--json"
+        )
+        return report.get("agent") if report.get("manifest_source") else None
 
     def available():
         if not agents and discovery == "off":
@@ -54,7 +77,7 @@ def create_app(
         if discovery in ("status", "read"):
             for tid, info in current.items():
                 kind = info.get("agent")
-                if kind not in {"codex", "claude"} or tid in agents.values():
+                if not kind or tid in agents.values():
                     continue
                 suffix = hashlib.sha256(tid.encode()).hexdigest()[:8]
                 alias = f"{kind}-{suffix}"
@@ -87,9 +110,9 @@ def create_app(
         ]
         foreground = process["foreground_processes"]
         if (
-            info.get("agent") not in {"codex", "claude"}
+            not info.get("agent")
             or len(foreground) != 1
-            or foreground[0]["name"] != info["agent"]
+            or detected_label(foreground[0]) != info["agent"]
         ):
             raise ValueError("Expected a foreground coding agent")
         return process
