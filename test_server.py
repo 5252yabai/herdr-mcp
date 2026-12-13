@@ -559,7 +559,7 @@ def test_상태_자동_검색은_코딩_에이전트의_별칭과_상태만_제�
     asyncio.run(check())
 
 
-def test_자동_검색한_세션은_화면을_읽을_수_있지만_메시지를_보낼_수_없다(writable):
+def test_자동_전송을_끄면_검색한_세션은_읽기만_가능하다(writable):
     async def check():
         config = dict(
             writable,
@@ -1275,5 +1275,74 @@ def test_대화가_확인되지_않거나_승인_대기_중이면_예약할_수_
                     )
                 ).isError
             assert not calls.exists()
+
+    asyncio.run(check())
+
+
+def test_여러_탭에_열린_대화만_제외하고_읽는_도중_다른_대화로_바뀌면_화면을_버린다(
+    config, tmp_path, monkeypatch
+):
+    def info(index, thread):
+        return {
+            "agent": "codex",
+            "agent_status": "working",
+            "terminal_id": f"term_{index}",
+            "pane_id": f"w1:p{index}",
+            "agent_session": {
+                "agent": "codex",
+                "source": "herdr:codex",
+                "kind": "id",
+                "value": thread,
+            },
+        }
+
+    duplicate, unique = str(uuid4()), str(uuid4())
+    listing = tmp_path / "agents.json"
+    listing.write_text(
+        json.dumps(
+            {
+                "result": {
+                    "agents": [info(1, duplicate), info(2, duplicate), info(3, unique)]
+                }
+            }
+        )
+    )
+    simulate_herdr(
+        tmp_path,
+        monkeypatch,
+        f"""
+"agent list") cat {shlex.quote(str(listing))}; exit 0;;
+"pane process-info") echo '{{"result":{{"process_info":{{"foreground_processes":[{{"name":"codex","pid":4}}],"shell_pid":3}}}}}}'; exit 0;;
+"pane read") echo '{json.dumps({"result": {"agents": [info(3, str(uuid4()))]}})}' > {shlex.quote(str(listing))}; echo private; exit 0;;
+""",
+    )
+
+    async def check():
+        async with connect(
+            dict(
+                config,
+                discovery="read",
+                session_send=["codex"],
+                session_aliases={"one": duplicate, "two": unique},
+                public_host="home.example.org",
+            )
+        ) as client:
+            status = (await client.call_tool("status")).structuredContent
+            assert status["sendable"] == ["two"]
+            assert (await client.call_tool("read", {"agent": "two"})).isError
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("isolated", [("claude", "claude")], indirect=True)
+def test_외부_호스트에서는_직접_등록된_Claude에도_입력할_수_없다(writable):
+    async def check():
+        async with connect(dict(writable, public_host="home.example.org")) as client:
+            assert (
+                await client.call_tool(
+                    "send",
+                    {"agent": "wiki", "request_id": "blocked", "message": "test"},
+                )
+            ).isError
 
     asyncio.run(check())

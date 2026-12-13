@@ -131,6 +131,15 @@ def main():
     app = create_app(**config, token=token, receipts=directory / "deliveries.sqlite")
     if args.action == "install":
         commands = ["herdr"]
+        if "claude" in config.get("session_send", []):
+            help_text = subprocess.check_output(
+                ["herdr", "agent", "prompt", "--help"],
+                text=True,
+                stderr=subprocess.STDOUT,
+                timeout=10,
+            )
+            if "herdr agent prompt" not in help_text:
+                raise SystemExit("Install a version of Herdr with agent prompt")
         if "codex" in config.get("session_send", []):
             subprocess.run(
                 ["codex", "queue", "--help"],
