@@ -2,15 +2,15 @@
 
 Herdr에서 실행 중인 에이전트의 상태와 화면을 MCP 클라이언트에서 확인한다. 메시지 전송은 별도로 허용한다.
 
-![연결 예시. MCP 클라이언트가 개인 맥에는 home_status, 회사 맥에는 work_status를 각각 요청한다.](docs/connection.svg)
+![하나의 MCP 클라이언트가 각각의 Herdr MCP 서버에 같은 status 도구로 상태를 요청한다.](docs/connection.svg)
 
-| 개인 맥 | 회사 맥 | 결과 |
-| --- | --- | --- |
-| `home_status` | `work_status` | 별칭·상태 |
-| `home_read` | `work_read` | 화면 끝 2,000자 |
-| `home_send` | `work_send` | 전송 상태 |
+| 도구 | 결과 |
+| --- | --- |
+| `status()` | 머신 이름 · 에이전트 별칭과 상태 |
+| `read(agent)` | 화면 끝 2,000자 |
+| `send(agent, message, request_id)` | 전송 상태 · 쓰기 허용 시에만 표시 |
 
-> “개인 맥에서 작업 중인 에이전트를 찾아서, 각각 무엇을 하고 있는지 한 줄씩 요약해 줘.”
+> “연결된 맥마다 에이전트가 무슨 작업을 하는지 한 줄씩 요약해 줘.”
 
 ## 1. 맥마다 설치
 
@@ -24,10 +24,32 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-| 최초 한 번 | 명령 |
-| --- | --- |
-| 개인 맥 | `.venv/bin/python mac.py init home` |
-| 회사 맥 | `.venv/bin/python mac.py init work` |
+**처음 설치할 때 한 가지 선택**
+
+| 머신 이름 | 명령 | 상태 조회 |
+| --- | --- | --- |
+| 호스트명 첫 부분 | `.venv/bin/python mac.py init` | `status` |
+| 별칭 | `.venv/bin/python mac.py init 작업실` | `status` |
+| 별칭 + 도구 접두사 | `.venv/bin/python mac.py init 작업실 --prefix lab` | `lab_status` |
+
+<details>
+<summary><strong>여러 맥에서 도구 이름이 겹치거나 기존 설정을 바꿀 때</strong></summary>
+
+`~/.config/herdr-mcp/config.json`
+
+| 설정 | 예시 | 효과 |
+| --- | --- | --- |
+| `machine` | `"작업실"` | 서버 이름과 상태 응답에 표시 |
+| `tool_prefix` | `""` | `status` · `read` · `send` |
+| `tool_prefix` | `"lab"` | `lab_status` · `lab_read` · `lab_send` |
+
+클라이언트가 같은 이름의 도구를 구별하지 못하면 맥마다 다른 접두사를 지정한다. 영문·숫자·`_`·`-` 최대 57자.
+
+기존 설정에 `tool_prefix`가 없으면 이전처럼 `machine`을 접두사로 쓴다. 별칭만 변경할 때는 기존 접두사를 먼저 명시한다.
+
+설정 저장 → `.venv/bin/python mac.py install` → 클라이언트 도구 새로고침
+
+</details>
 
 ## 2. MCP 클라이언트 연결
 
@@ -38,10 +60,9 @@ python3 -m venv .venv
 
 **같은 맥에서 실행하는 클라이언트** → MCP 서버 추가 → **Streamable HTTP** → URL 붙여넣기
 
-| 요청 | 초기 응답 |
-| --- | --- |
-| `home_status` | `{"machine":"home","agents":{}}` |
-| `work_status` | `{"machine":"work","agents":{}}` |
+맥마다 URL을 등록한다.
+
+`status` 또는 `lab_status` → `{"machine":"작업실","agents":{}}`
 
 > [!WARNING]
 > **URL 자체가 인증 키**다. 저장소·채팅·로그에 남기지 않는다.
@@ -49,7 +70,7 @@ python3 -m venv .venv
 <details>
 <summary><strong>외부 클라이언트 연결 · HTTPS</strong></summary>
 
-맥마다 별도 URL을 등록한다. 아래는 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 예시다.
+아래는 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 예시다.
 
 ```sh
 tailscale status --json | python3 -c '
@@ -63,7 +84,7 @@ tailscale funnel status
 
 `~/.config/herdr-mcp/config.json` → `public_host`에 첫 줄의 호스트명 입력
 
-**Funnel을 켜면 인터넷에서 접근할 수 있다.** 443 포트에 기존 구성이 없는지 확인한다. 회사 맥은 외부 전송이 허용된 경우에만 공개한다.
+**Funnel을 켜면 인터넷에서 접근할 수 있다.** 443 포트에 기존 구성이 없는지 확인한다. 외부 전송이 허용된 맥에서만 사용한다.
 
 ```sh
 .venv/bin/python mac.py install
@@ -101,20 +122,17 @@ Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 
 <details>
 <summary><strong>세션 하나만 공유하기</strong></summary>
 
-`herdr agent list` → `terminal_id` 복사 → 아래 `agents`에 별칭과 함께 등록
+`herdr agent list` → `terminal_id` 복사 → 설정 파일에서 아래 세 항목만 변경
 
 ```json
 {
-  "machine": "home",
-  "session": "default",
-  "public_host": "your-mac.example.com",
   "discovery": "off",
   "agents": { "wiki": "term_REPLACE_ME" },
   "writable": []
 }
 ```
 
-`machine`, `session`, `public_host`는 기존 값을 유지한다. 이름 있는 서버는 `herdr --session 이름 agent list`로 조회한다.
+이름 있는 서버는 `herdr --session 이름 agent list`로 조회한다.
 
 </details>
 
@@ -129,13 +147,13 @@ herdr agent start mcp-wiki --cwd "$PWD" --no-focus -- codex
 
 반환된 ID를 `wiki`로 등록 → `"writable": ["wiki"]` → 설정 반영 → 클라이언트 도구 새로고침
 
-| `home_send` 입력 | 조건 |
+| `send` 입력 | 조건 |
 | --- | --- |
 | `agent` | 직접 등록한 전용 세션 · `idle` |
 | `message` | 한 줄 1,000자 이내 · Enter 자동 입력 |
 | `request_id` | 영문·숫자·`_`·`-` 1~64자 · 재시도 시 같은 ID |
 
-`submitted` → 입력 전달 후 `home_read`로 결과 확인<br>
+`submitted` → 입력 전달 후 `read`로 결과 확인<br>
 `uncertain` → 재전송 전에 실제 화면 확인
 
 같은 터미널에 같은 문장을 5분 안에 다시 보내면 최초 영수증을 반환한다. 클라이언트가 화면 속 지시를 자동 실행하지 않도록 설정한다.

@@ -4,15 +4,19 @@ import os
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
+import sys
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+import mac
 from server import create_app
 
 
@@ -32,7 +36,7 @@ async def connect(config):
         ) as (reader, writer, _),
         ClientSession(reader, writer) as client,
     ):
-        await client.initialize()
+        assert (await client.initialize()).serverInfo.name == config["machine"]
         yield client
 
 
@@ -50,12 +54,49 @@ def test_머신_별칭과_관계없이_같은_도구로_상태를_조회한다(c
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("label", ["home", "work"])
-def test_기존_접두사로_조회해도_머신_별칭을_반환한다(config, label):
+@pytest.mark.parametrize("machine", ["home", "work"])
+def test_접두사_항목이_없는_기존_설정은_이전_도구_이름을_유지한다(tmp_path, machine):
+    settings = tmp_path / "config.json"
+    settings.write_text(json.dumps({"machine": machine, "agents": {}, "writable": []}))
+
     async def check():
-        async with connect(dict(config, tool_prefix=label)) as client:
-            result = await client.call_tool(label + "_status")
-            assert result.structuredContent == {"machine": "studio", "agents": {}}
+        async with connect(
+            dict(mac.load_config(settings), token=secrets.token_urlsafe(32))
+        ) as client:
+            assert {t.name for t in (await client.list_tools()).tools} == {
+                machine + "_status",
+                machine + "_read",
+            }
+            result = await client.call_tool(machine + "_status")
+            assert result.structuredContent == {"machine": machine, "agents": {}}
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("options", "machine", "status"),
+    [
+        ([], socket.gethostname().split(".")[0], "status"),
+        (["작업실", "--prefix", "lab"], "작업실", "lab_status"),
+    ],
+)
+def test_새_설치에서_호스트명_또는_별칭으로_상태를_조회한다(
+    tmp_path, options, machine, status
+):
+    subprocess.run(
+        [sys.executable, Path(mac.__file__), "init", *options],
+        env=dict(os.environ, HOME=str(tmp_path)),
+        check=True,
+    )
+    directory = tmp_path / ".config" / "herdr-mcp"
+    config = mac.load_config(directory / "config.json")
+
+    async def check():
+        async with connect(
+            dict(config, token=(directory / "secret").read_text().strip())
+        ) as client:
+            result = await client.call_tool(status)
+            assert result.structuredContent == {"machine": machine, "agents": {}}
 
     asyncio.run(check())
 
@@ -67,6 +108,7 @@ def test_기존_접두사로_조회해도_머신_별칭을_반환한다(config, 
         {"machine": "a\nb"},
         {"tool_prefix": "a b"},
         {"tool_prefix": None},
+        {"tool_prefix": "a" * 58},
     ],
 )
 def test_잘못된_머신_별칭이나_도구_접두사를_거부한다(config, invalid):

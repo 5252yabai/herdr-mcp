@@ -64,6 +64,16 @@ def install():
     subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
 
 
+def load_config(path):
+    config = json.loads(path.read_text())
+    config.setdefault("tool_prefix", config["machine"])
+    if not isinstance(config["writable"], list) or not set(config["writable"]).issubset(
+        config["agents"]
+    ):
+        raise SystemExit("Check writable aliases")
+    return config
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
@@ -112,13 +122,8 @@ def main():
             file.write(secrets.token_urlsafe(32))
         (directory / "secret.new").replace(directory / "secret")
         return
-    config = json.loads(settings.read_text())
+    config = load_config(settings)
     token = (directory / "secret").read_text().strip()
-    config.setdefault("tool_prefix", config["machine"])
-    if not isinstance(config["writable"], list) or not set(config["writable"]).issubset(
-        config["agents"]
-    ):
-        raise SystemExit("Check writable aliases")
     app = create_app(**config, token=token, receipts=directory / "deliveries.sqlite")
     if args.action == "install":
         install()
