@@ -188,7 +188,7 @@ fn new_consent_revokes_old_tokens_and_unexchanged_codes() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn token_rotation_cannot_extend_absolute_expiry() {
+fn successful_refresh_restarts_ninety_days_but_access_still_expires_in_fifteen_minutes() {
     let d = Fixture::new();
     let clock = |seconds: u64| d.write("clock", (1800000000 + seconds).to_string());
     clock(0);
@@ -204,10 +204,21 @@ fn token_rotation_cannot_extend_absolute_expiry() {
             .status(),
         401
     );
-    clock(30 * 86400 - 1);
-    let last = tokens(&api, &refresh(CLIENT, &original));
-    assert_eq!(last["expires_in"], 1);
-    clock(30 * 86400);
+    const DAY: u64 = 86_400;
+    clock(90 * DAY - 1);
+    let next = tokens(&api, &refresh(CLIENT, &original));
+    assert_eq!(next["expires_in"], 900);
+    assert_eq!(next["scope"], "read");
+    assert_eq!(exchange(&api, &refresh(CLIENT, &original)).status(), 400);
+    clock(90 * DAY);
+    let last = tokens(&api, &refresh(CLIENT, &next));
+    assert_eq!(last["expires_in"], 900);
+
+    clock(180 * DAY - 1);
+    let mut invalid = refresh(CLIENT, &last);
+    invalid["scope"] = json!("read send");
+    assert_eq!(exchange(&api, &invalid).status(), 400);
+    clock(180 * DAY);
     assert_eq!(exchange(&api, &refresh(CLIENT, &last)).status(), 400);
 }
 
@@ -301,4 +312,44 @@ fn oauth_and_direct_receipts_stay_separate_without_double_delivery() {
             .count(),
         2
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn registered_client_tracks_repeated_refresh_across_restart_without_scope_escalation() {
+    let d = Fixture::new();
+    let day = |n: u64| d.write("clock", (1_800_000_000 + n * 86_400).to_string());
+    day(0);
+    let api = remote(&d);
+    let registration: Value = api
+        .post("/register")
+        .json(&json!({"redirect_uris":[CALLBACK],"token_endpoint_auth_method":"none"}))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    let original = tokens(&api, &grant(&d, &api, client, "read send"));
+    day(89);
+    let mut narrow = refresh(client, &original);
+    narrow["scope"] = json!("read");
+    let next = tokens(&api, &narrow);
+    assert_eq!(next["scope"], "read");
+    drop(api);
+
+    day(178);
+    let api = remote(&d);
+    let mut invalid = refresh(client, &next);
+    invalid["scope"] = json!("read send");
+    assert_eq!(exchange(&api, &invalid).status(), 400);
+    let last = tokens(&api, &refresh(client, &next));
+    assert_eq!(last["scope"], "read");
+    assert_eq!(last["expires_in"], 900);
+    drop(api);
+
+    day(268);
+    let api = remote(&d);
+    assert_eq!(exchange(&api, &refresh(client, &last)).status(), 400);
 }

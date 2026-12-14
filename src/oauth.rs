@@ -337,8 +337,13 @@ async fn token(State(a): State<Auth>, Form(p): Form<Exchange>) -> Response {
                 Some(ref s) => check_scope(s, &allowed)?,
                 None => allowed,
             };
-            let expires = data["expires_at"].as_i64().context("Missing expiry")?;
-            return issue(db, &p.client_id, &a.resource, scopes, Some(expires));
+            ensure!(
+                data["expires_at"]
+                    .as_i64()
+                    .is_some_and(|expiry| expiry > now() as i64),
+                "Expired refresh token"
+            );
+            return issue(db, &p.client_id, &a.resource, scopes);
         }
         ensure!(p.grant_type == "authorization_code", "Invalid grant");
         let data = consume(db, "code", p.code.as_deref().context("Missing code")?)?;
@@ -361,7 +366,7 @@ async fn token(State(a): State<Auth>, Form(p): Form<Exchange>) -> Response {
                 && data["redirect_uri"] == a.settings.callback,
             "Invalid code"
         );
-        issue(db, &p.client_id, &a.resource, scope_list(&data)?, None)
+        issue(db, &p.client_id, &a.resource, scope_list(&data)?)
     });
     match result {
         Ok(v) => Json(v).into_response(),

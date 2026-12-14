@@ -68,23 +68,18 @@ pub fn revoke(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn issue(
-    db: &Connection,
-    client: &str,
-    resource: &str,
-    scopes: Vec<String>,
-    deadline: Option<i64>,
-) -> Result<Value> {
+const DAY: i64 = 86_400;
+const REFRESH_LIFETIME: i64 = 90 * DAY;
+const ACCESS_LIFETIME: i64 = 15 * 60;
+
+pub fn issue(db: &Connection, client: &str, resource: &str, scopes: Vec<String>) -> Result<Value> {
     let time = now() as i64;
-    let expiry = deadline.unwrap_or(time + 30 * 86400);
-    let end = expiry.min(time + 900);
-    ensure!(end > time, "Expired grant");
-    if deadline.is_none() {
-        db.execute(
-            "UPDATE grants SET expires=? WHERE kind='client' AND digest=?",
-            params![time + 31 * 86400, digest(client)],
-        )?;
-    }
+    let expiry = time + REFRESH_LIFETIME;
+    let end = time + ACCESS_LIFETIME;
+    db.execute(
+        "UPDATE grants SET expires=? WHERE kind='client' AND digest=? AND expires>?",
+        params![expiry + DAY, digest(client), time],
+    )?;
     let data = |expires| json!({"client_id":client,"resource":resource,"scopes":scopes,"expires_at":expires});
     let access = save(db, "access", end as f64, data(end))?;
     let refresh = save(db, "refresh", expiry as f64, data(expiry))?;
