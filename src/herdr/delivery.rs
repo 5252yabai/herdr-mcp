@@ -69,7 +69,7 @@ impl Config {
             Submission::Pane(pane) => self.run_in_pane(&pane, message).await.map(|()| "submitted"),
             Submission::Queue(queue) => queue.submit(message).await,
         };
-        Ok(receipt.finish(delivery.ok()))
+        Ok(receipt.finish(delivery))
     }
 
     async fn destination(&self, alias: &str) -> Result<String> {

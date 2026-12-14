@@ -14,8 +14,6 @@ pub(super) const BIN: &str = env!("CARGO_BIN_EXE_herdr-mcp");
 pub(super) const KEY: &str = "mcp_000000000000000000000000000000000000000";
 pub(super) const THREAD: &str = "01901234-5678-789a-abcd-000000000123";
 pub(super) const HOST: &str = "work.example.org";
-pub(super) const ISSUER: &str = "https://work.example.org";
-pub(super) const RESOURCE: &str = "https://work.example.org/mcp";
 pub(super) const CLIENT: &str = "https://client.example.org/client.json";
 pub(super) const CALLBACK: &str = "https://client.example.org/callback/";
 

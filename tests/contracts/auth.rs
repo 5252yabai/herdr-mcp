@@ -3,6 +3,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::blocking::Response;
 use sha2::{Digest, Sha256};
 
+const ISSUER: &str = "https://work.example.org";
+const RESOURCE: &str = "https://work.example.org/mcp";
+
 fn cli(d: &Fixture, args: &[&str]) -> String {
     let out = d.command().arg("remote").args(args).output().unwrap();
     assert!(out.status.success());

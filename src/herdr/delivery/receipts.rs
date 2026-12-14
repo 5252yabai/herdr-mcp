@@ -126,15 +126,14 @@ impl<'a> Pending<'a> {
 }
 
 impl Receipt<'_> {
-    pub(super) fn finish(self, delivered: Option<&str>) -> Value {
+    pub(super) fn finish(self, delivered: Result<&str>) -> Value {
         let state = delivered
-            .filter(|state| {
-                self.db
-                    .execute(
-                        "UPDATE requests SET delivery=? WHERE receipt=?",
-                        params![state, self.id],
-                    )
-                    .is_ok()
+            .and_then(|state| {
+                self.db.execute(
+                    "UPDATE requests SET delivery=? WHERE receipt=?",
+                    params![state, self.id],
+                )?;
+                Ok(state)
             })
             .unwrap_or("uncertain");
         json!({"receipt":self.id,"delivery":state})

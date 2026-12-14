@@ -119,21 +119,20 @@ fn volta_and_node_require_a_single_foreground_codex() {
     let d = Fixture::new();
     d.fake("codex");
     let api = d.launch(Mode::Local, &auto());
-    let mut children = vec![
+    let children = [
         json!({"pid":13,"name":"codex"}),
         json!({"pid":12,"name":"node","argv":["node","/bin/codex"]}),
         json!({"pid":11,"name":"volta-shim","argv0":"codex"}),
+        json!({"pid":14,"name":"codex"}),
     ];
-    for count in [1, 0] {
-        d.process(json!({"shell_pid":10,"foreground_process_group_id":11,"foreground_processes":children}));
-        assert_eq!(
-            api.ok("status", json!({}))["sendable"]
-                .as_array()
-                .unwrap()
-                .len(),
-            count
+    for (group, expected) in [
+        (&children[..3], json!(["wiki"])),
+        (&children[..], json!([])),
+    ] {
+        d.process(
+            json!({"shell_pid":10,"foreground_process_group_id":11,"foreground_processes":group}),
         );
-        children.push(json!({"pid":14,"name":"codex"}));
+        assert_eq!(api.ok("status", json!({}))["sendable"], expected);
     }
 }
 

@@ -497,6 +497,22 @@ fn project_lookup_keeps_same_named_sessions_distinct_and_hides_paths() {
 }
 
 #[test]
+fn disabling_delivery_hides_and_denies_existing_receipts() {
+    let d = Fixture::new();
+    d.fake("codex");
+    let mut cfg = manual();
+    let api = d.launch(Mode::Local, &cfg);
+    api.ok("send", task("wiki", "check", "one"));
+    assert_eq!(api.ok("result", json!({}))["receipt"], "one");
+    drop(api);
+    cfg["writable"] = json!([]);
+    let read_only = d.launch(Mode::Local, &cfg);
+    assert_eq!(read_only.tools(), ["overview", "read", "status"]);
+    read_only.denied("result", json!({"request_id":"one"}));
+    read_only.denied("result", json!({}));
+}
+
+#[test]
 fn retrying_an_older_message_keeps_the_latest_original_receipt() {
     let d = Fixture::new();
     d.fake("codex");
