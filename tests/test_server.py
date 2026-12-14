@@ -992,9 +992,12 @@ printf '%s\\n' "$@" >> {shlex.quote(str(record))}
 def test_로컬_예약은_외부_호스트와_기본_서버의_인증키를_거절한다(config, tmp_path):
 
     key = secrets.token_urlsafe(32)
-    app = dict(
-        machine="local-codex", token=key, threads={}, receipts=tmp_path / "receipts"
-    )
+    app = {
+        "machine": "local-codex",
+        "token": key,
+        "threads": {},
+        "receipts": tmp_path / "receipts",
+    }
 
     async def check():
         with server(app) as transport:
@@ -1216,9 +1219,8 @@ def test_로컬_Claude는_프로세스와_대화가_일치할_때만_Herdr에_�
     ],
 )
 def test_외부_Claude와_잘못된_자동_전송_설정을_거부한다(config, override):
-    with pytest.raises(ValueError):
-        with server(config | {"discovery": "read"} | override):
-            pytest.fail("Invalid configuration accepted")
+    with pytest.raises(ValueError), server(config | {"discovery": "read"} | override):
+        pytest.fail("Invalid configuration accepted")
 
 
 @pytest.mark.parametrize("failure", ["source", "blocked", "missing", "shell"])

@@ -14,23 +14,38 @@ Herdr에서 이미 열어 둔 대화를 찾고, 화면을 읽고, 후속 메시�
 
 ## 1. 맥마다 설치
 
-macOS · Python 3.12+ · [Herdr](https://herdr.dev/) · GitHub CLI
+macOS · [Herdr](https://herdr.dev/) · 빌드 시 Rust 1.88 이상
 
 ```sh
 cd ~
-gh repo clone 5252yabai/herdr-mcp
+git clone https://github.com/5252yabai/herdr-mcp.git
 cd herdr-mcp
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+cargo install --locked --path . --root "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
 ```
+
+<details>
+<summary><strong>기존 Python 설치에서 전환</strong></summary>
+
+기존 저장소를 최신 버전으로 갱신하고 위의 `cargo install`과 `export`를 실행한다. `init`과 `rotate`는 생략한다. 기존 설정, URL, OAuth 승인, SQLite 전송 기록을 그대로 쓴다.
+
+| 기존 서비스 | 재등록 명령 | 포트 |
+| --- | --- | --- |
+| 기본 | `herdr-mcp install` | 8040 |
+| 로컬 예약 | `herdr-mcp queue install` | 8041 |
+| 원격 OAuth | `herdr-mcp remote install` | 8042 |
+
+설치된 서비스만 재등록한다. 동일한 아키텍처의 다른 맥에는 실행 파일만 복사해도 된다. 비밀키와 설정은 맥마다 따로 관리한다.
+
+</details>
 
 **처음 설치할 때 한 가지 선택**
 
 | 머신 이름 | 명령 | 상태 조회 |
 | --- | --- | --- |
-| 호스트명 첫 부분 | `.venv/bin/python mac.py init` | `status` |
-| 별칭 | `.venv/bin/python mac.py init 작업실` | `status` |
-| 별칭 + 도구 접두사 | `.venv/bin/python mac.py init 작업실 --prefix lab` | `lab_status` |
+| 호스트명 첫 부분 | `herdr-mcp init` | `status` |
+| 별칭 | `herdr-mcp init 작업실` | `status` |
+| 별칭 + 도구 접두사 | `herdr-mcp init 작업실 --prefix lab` | `lab_status` |
 
 <details>
 <summary><strong>여러 맥에서 도구 이름이 겹치거나 기존 설정을 바꿀 때</strong></summary>
@@ -47,15 +62,15 @@ python3 -m venv .venv
 
 기존 설정에 `tool_prefix`가 없으면 이전처럼 `machine`을 접두사로 쓴다. 별칭만 변경할 때는 기존 접두사를 먼저 명시한다.
 
-설정 저장 → `.venv/bin/python mac.py install` → 클라이언트 도구 새로고침
+설정 저장 → `herdr-mcp install` → 클라이언트 도구 새로고침
 
 </details>
 
 ## 2. MCP 클라이언트 연결
 
 ```sh
-.venv/bin/python mac.py install
-.venv/bin/python mac.py url --local | pbcopy
+herdr-mcp install
+herdr-mcp url --local | pbcopy
 ```
 
 **같은 맥에서 실행하는 클라이언트** → MCP 서버 추가 → **Streamable HTTP** → URL 붙여넣기
@@ -80,8 +95,8 @@ python3 -m venv .venv
 ```sh
 tailscale serve status
 tailscale funnel status
-host=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
-.venv/bin/python remote.py install "$host" "$CLIENT_ID_URL" "$CALLBACK_URL"
+host=$(tailscale status --json | plutil -extract Self.DNSName raw - | sed 's/[.]$//')
+herdr-mcp remote install "$host" "$CLIENT_ID_URL" "$CALLBACK_URL"
 tailscale funnel --bg --https=443 http://127.0.0.1:8042
 echo "https://$host/mcp"
 ```
@@ -90,9 +105,9 @@ echo "https://$host/mcp"
 | --- | --- |
 | 클라이언트 | 공개 OAuth 클라이언트의 메타데이터 URL과 정확한 HTTPS 콜백 하나를 위 변수에 지정한다. PKCE S256과 resource가 필요하다. |
 | 연결 | 마지막 줄의 URL로 OAuth 연결을 시작한다. 승인 페이지의 콜백과 권한을 확인한다. |
-| 읽기 | `.venv/bin/python remote.py pair \| pbcopy` → 5분 안에 승인 페이지에 붙여넣기 · `read` 요청 또는 범위 생략 |
-| 읽기 + 전송 | `.venv/bin/python remote.py pair --send \| pbcopy` → `read send` 요청 승인 |
-| 폐기 | `.venv/bin/python remote.py revoke` → 승인 코드와 모든 토큰 무효화 |
+| 읽기 | `herdr-mcp remote pair \| pbcopy` → 5분 안에 승인 페이지에 붙여넣기 · `read` 요청 또는 범위 생략 |
+| 읽기 + 전송 | `herdr-mcp remote pair --send \| pbcopy` → `read send` 요청 승인 |
+| 폐기 | `herdr-mcp remote revoke` → 승인 코드와 모든 토큰 무효화 |
 
 범위를 생략하면 발급한 코드로 권한을 정한다. 새로 승인하면 이전 연결이 끊어진다. 액세스 토큰은 15분, 자동 갱신은 최초 승인 후 최대 30일간 유효하다. 설정 변경 후 설치 명령을 다시 실행한다. 전용 Funnel을 닫을 때는 `tailscale funnel --https=443 off`를 쓴다.
 
@@ -104,11 +119,7 @@ echo "https://$host/mcp"
 아래는 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 예시다.
 
 ```sh
-tailscale status --json | python3 -c '
-import json, sys
-host = json.load(sys.stdin)["Self"]["DNSName"]
-print(host.rstrip("."))
-'
+tailscale status --json | plutil -extract Self.DNSName raw - | sed 's/[.]$//'
 tailscale serve status
 tailscale funnel status
 ```
@@ -118,9 +129,9 @@ tailscale funnel status
 **Funnel을 켜면 인터넷에서 접근할 수 있다.** 443 포트에 기존 구성이 없는지 확인한다. 외부 전송이 허용된 맥에서만 사용한다.
 
 ```sh
-.venv/bin/python mac.py install
+herdr-mcp install
 tailscale funnel --bg 8040
-.venv/bin/python mac.py url | pbcopy
+herdr-mcp url | pbcopy
 ```
 
 클라이언트의 원격 MCP 설정에 복사한 HTTPS URL을 붙여넣는다.
@@ -148,9 +159,9 @@ tailscale funnel --bg 8040
 
 Herdr 0.7.1과 0.9.0에서 `herdr agent explain --file /dev/null --agent 이름 --json`의 `agent`·`manifest_source` 필드를 확인했다.
 
-**로그인 시 자동 실행 · 설정 변경 반영** → `.venv/bin/python mac.py install`
+**로그인 시 자동 실행 · 설정 변경 반영** → `herdr-mcp install`
 
-OAuth도 사용하면 권한 변경 후 `remote.py install` 명령도 같은 인자로 다시 실행한다.
+OAuth도 사용하면 권한 변경 후 `herdr-mcp remote install` 명령도 다시 실행한다.
 
 <details>
 <summary><strong>세션 하나만 공유하기</strong></summary>
@@ -218,15 +229,15 @@ OAuth도 사용하면 권한 변경 후 `remote.py install` 명령도 같은 인
 ```
 
 ```sh
-.venv/bin/python local_queue.py install
-.venv/bin/python local_queue.py url | pbcopy
+herdr-mcp queue install
+herdr-mcp queue url | pbcopy
 ```
 
 같은 맥의 MCP 클라이언트에 별도 URL 등록 → `codex_threads()` → `codex_queue(agent, message, request_id)`
 
 - `queued`는 예약 접수다. 닫힌 대화를 자동으로 재개하지 않는다. 전송 규칙과 중복 방지는 위와 같다.
 - 기존 대화의 실행 권한이 적용된다. 별도 키를 사용하며 8041 포트는 외부에 공개하지 않는다.
-- 등록 변경 후 `local_queue.py install`을 다시 실행한다. 중지하려면 `launchctl bootout "gui/$(id -u)/local.herdr-mcp.codex-queue"`를 실행한다.
+- 등록 변경 후 `herdr-mcp queue install`을 다시 실행한다. 중지하려면 `launchctl bootout "gui/$(id -u)/local.herdr-mcp.codex-queue"`를 실행한다.
 
 </details>
 
@@ -235,7 +246,7 @@ OAuth도 사용하면 권한 변경 후 `remote.py install` 명령도 같은 인
 
 | 작업 | 명령 |
 | --- | --- |
-| 로컬에서만 실행 | `.venv/bin/python mac.py serve` · `127.0.0.1:8040` |
+| 로컬에서만 실행 | `herdr-mcp serve` · `127.0.0.1:8040` |
 | 자동 실행 확인 | `launchctl print "gui/$(id -u)/local.herdr-mcp"` |
 | 로그 확인 | `tail ~/.config/herdr-mcp/server.log` |
 | 전용 Funnel 중단 | `tailscale funnel --https=443 off` |
@@ -244,9 +255,27 @@ OAuth도 사용하면 권한 변경 후 `remote.py install` 명령도 같은 인
 
 ```sh
 launchctl bootout "gui/$(id -u)/local.herdr-mcp"
-.venv/bin/python mac.py rotate
+herdr-mcp rotate
 ```
 
 [연결 단계](#2-mcp-클라이언트-연결)에서 새 URL을 등록한다.
+
+</details>
+
+<details>
+<summary><strong>개발 및 호환성 테스트</strong></summary>
+
+Rust 서버를 임시 포트에서 실행하고 Python MCP 클라이언트로 호출한다. 테스트에는 Python 3.12 이상, Herdr, C 컴파일러가 필요하다.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked --features test-clock
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/pytest -q tests
+```
+
+`test-clock`은 디버그 빌드에서만 테스트 시간을 바꾼다. 배포본은 `cargo build --release --locked`로 만든다.
 
 </details>

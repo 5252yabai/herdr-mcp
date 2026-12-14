@@ -1,6 +1,7 @@
 mod delivery;
 mod grants;
 mod herdr;
+mod launch;
 mod mcp;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -39,6 +40,11 @@ enum Action {
 
 #[derive(Subcommand)]
 enum Service {
+    Url {
+        #[arg(long)]
+        local: bool,
+    },
+    Install,
     Serve {
         #[arg(long)]
         port: Option<u16>,
@@ -47,6 +53,10 @@ enum Service {
 
 #[derive(Subcommand)]
 enum Remote {
+    Install {
+        #[arg(num_args = 3)]
+        settings: Vec<String>,
+    },
     Pair {
         #[arg(long)]
         send: bool,
@@ -70,6 +80,28 @@ async fn main() -> Result<()> {
     let (queue, service) = match cli.action {
         Action::Init { machine, prefix } => return init(&root, machine, prefix),
         Action::Remote { action } => match action {
+            Remote::Install { settings } => {
+                let cfg: Config = load(&root.join("config.json"))?;
+                cfg.validate()?;
+                ensure!(cfg.public_host.is_none(), "Keep the secret URL local");
+                let file = root.join("remote.json");
+                if let [host, client_id, callback] = settings.as_slice() {
+                    let new = oauth::Settings {
+                        host: host.clone(),
+                        client_id: client_id.clone(),
+                        callback: callback.clone(),
+                    };
+                    new.validate()?;
+                    if load::<oauth::Settings>(&file).ok().as_ref() != Some(&new) {
+                        grants::revoke(&root)?;
+                        let tmp = root.join("remote.new");
+                        fs::write(&tmp, serde_json::to_vec_pretty(&new)?)?;
+                        fs::rename(tmp, &file)?;
+                    }
+                }
+                load::<oauth::Settings>(&file)?.validate()?;
+                return launch::install(&root, &cfg, Some("remote"));
+            }
             Remote::Pair { send } => {
                 println!("{}", grants::pair(&root, send)?);
                 return Ok(());
@@ -113,11 +145,26 @@ async fn main() -> Result<()> {
             8040,
         )
     };
-    let Service::Serve { port } = service;
-    let token = fs::read_to_string(root.join(secret))?;
+    cfg.validate()?;
+    let key = root.join(secret);
+    if queue && matches!(service, Service::Install) && !key.exists() {
+        rotate(&key)?
+    }
+    let token = fs::read_to_string(key)?;
     let token = token.trim();
     ensure!(safe_id(token) && token.len() >= 43, "Invalid secret");
-    cfg.validate()?;
+    let port = match service {
+        Service::Install => return launch::install(&root, &cfg, queue.then_some("queue")),
+        Service::Url { local } => {
+            let base = match cfg.public_host.as_ref().filter(|_| !local) {
+                Some(host) => format!("https://{host}"),
+                None => format!("http://127.0.0.1:{default_port}"),
+            };
+            println!("{base}/{token}/mcp");
+            return Ok(());
+        }
+        Service::Serve { port } => port,
+    };
     let mut hosts = vec!["127.0.0.1".to_string(), "localhost".to_string()];
     hosts.extend(cfg.public_host.clone());
     let app = mcp::router(
