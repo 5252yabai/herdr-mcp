@@ -19,6 +19,8 @@ pub enum Discovery {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Config {
     pub machine: String,
+    #[serde(skip)]
+    pub threads: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "prefix")]
     pub tool_prefix: Option<String>,
     #[serde(default)]

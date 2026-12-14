@@ -59,7 +59,21 @@ impl Config {
             && state["visible_blocker"] == false
             && state["visible_working"] == false)
     }
-    pub async fn dedicated_ready(&self, alias: &str, target: &Target) -> Result<bool> {
+    pub async fn ready(&self, alias: &str, target: &Target) -> Result<bool> {
+        if self.agents.contains_key(alias) {
+            return self.dedicated_ready(alias, target).await;
+        }
+        let agent = &target.info;
+        if agent.thread(self).is_none() {
+            return Ok(false);
+        }
+        match (agent.kind(), agent.state()) {
+            ("codex", "working" | "idle" | "done") => Ok(true),
+            ("claude", "idle" | "done") => self.confirmed_idle(&agent.pane_id).await,
+            _ => Ok(false),
+        }
+    }
+    async fn dedicated_ready(&self, alias: &str, target: &Target) -> Result<bool> {
         let agent = &target.info;
         if !self.writable.iter().any(|k| k == alias)
             || !target.dedicated
@@ -86,29 +100,98 @@ impl Config {
             "Invalid request ID"
         );
         let _lock = DELIVERY.lock().await;
-        let destination = self.agents.get(alias).context("Unknown alias")?;
-        let hash = legacy_digest(destination, message)?;
+        let (destination, command) = self.prepare(alias).await?;
+        let hash = legacy_digest(&destination, message)?;
         let mut db = Connection::open(path)?;
-        let target = self.target(alias).await?;
-        ensure!(self.dedicated_ready(alias, &target).await?, "Not writable");
         if let Some(previous) = reserve(&mut db, id, &hash)? {
             return Ok(previous);
         }
-        let result = self
-            .herdr(&["pane", "run", &target.info.pane_id, message])
-            .await;
-        let state = if result.is_ok()
-            && db
-                .execute(
-                    "UPDATE requests SET delivery='submitted' WHERE receipt=?",
-                    [id],
-                )
-                .is_ok()
-        {
-            "submitted"
-        } else {
-            "uncertain"
+        let delivered = command.submit(self, message).await;
+        let state = match delivered {
+            Ok(state)
+                if db
+                    .execute(
+                        "UPDATE requests SET delivery=? WHERE receipt=?",
+                        params![state, id],
+                    )
+                    .is_ok() =>
+            {
+                state
+            }
+            _ => "uncertain",
         };
         Ok(json!({"receipt":id,"delivery":state}))
+    }
+    async fn prepare(&self, alias: &str) -> Result<(String, Submission)> {
+        if let Some(threads) = &self.threads {
+            let thread = threads.get(alias).context("Unknown conversation")?;
+            return Submission::queue(thread);
+        }
+        let target = self.target(alias).await?;
+        ensure!(self.ready(alias, &target).await?, "Not writable");
+        let info = target.info;
+        if self.agents.contains_key(alias) {
+            return Ok((info.terminal_id, Submission::Pane(info.pane_id)));
+        }
+        let thread = info.thread(self).context("Unknown session")?;
+        if info.kind() == "codex" {
+            return Submission::queue(thread);
+        }
+        let data = self.query(&["agent", "get", &info.pane_id]).await?;
+        let latest: crate::herdr::Agent = serde_json::from_value(data["agent"].clone())?;
+        ensure!(
+            latest.terminal_id == info.terminal_id
+                && latest.pane_id == info.pane_id
+                && latest.kind() == "claude"
+                && latest.thread(self) == Some(thread)
+                && matches!(latest.state(), "idle" | "done")
+                && self
+                    .checked(latest)
+                    .await?
+                    .is_some_and(|v| v.pid == target.pid),
+            "Claude session changed"
+        );
+        Ok((thread.to_string(), Submission::Prompt(info.pane_id)))
+    }
+}
+enum Submission {
+    Pane(String),
+    Prompt(String),
+    Queue(std::path::PathBuf, String),
+}
+impl Submission {
+    fn queue(thread: &str) -> Result<(String, Submission)> {
+        Ok((
+            thread.to_owned(),
+            Self::Queue(which::which("codex")?, thread.to_owned()),
+        ))
+    }
+    async fn submit(self, cfg: &Config, message: &str) -> Result<&'static str> {
+        match self {
+            Self::Prompt(pane) => {
+                cfg.query(&["agent", "prompt", &pane, message]).await?;
+                Ok("submitted")
+            }
+            Self::Pane(pane) => {
+                cfg.herdr(&["pane", "run", &pane, message]).await?;
+                Ok("submitted")
+            }
+            Self::Queue(exe, thread) => {
+                use std::{process::Stdio, time::Duration};
+                let mut cmd = tokio::process::Command::new(exe);
+                cmd.args(["queue", "--thread", &thread, "--message", message])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                ensure!(
+                    tokio::time::timeout(Duration::from_secs(10), cmd.status())
+                        .await??
+                        .success(),
+                    "Queue failed"
+                );
+                Ok("queued")
+            }
+        }
     }
 }

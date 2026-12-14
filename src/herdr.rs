@@ -236,14 +236,22 @@ impl Config {
             dedicated: Some(p.pid) == fg.shell_pid,
         }))
     }
-    pub async fn status(&self) -> Result<Value> {
+    pub async fn status(&self, may_send: bool) -> Result<Value> {
         let mut states = BTreeMap::new();
+        let mut sendable = vec![];
         for (alias, info) in self.available().await? {
             if let Some(target) = self.checked(info).await? {
+                if !self.session_send.is_empty() && may_send && self.ready(&alias, &target).await? {
+                    sendable.push(alias.clone());
+                }
                 states.insert(alias, target.info.agent_status);
             }
         }
-        Ok(json!({"machine":self.machine,"agents":states}))
+        let mut result = json!({"machine":self.machine,"agents":states});
+        if !self.session_send.is_empty() {
+            result["sendable"] = json!(sendable);
+        }
+        Ok(result)
     }
 }
 impl Config {

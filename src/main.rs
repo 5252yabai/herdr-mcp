@@ -23,6 +23,16 @@ enum Action {
         prefix: String,
     },
     Rotate,
+    Queue {
+        #[command(subcommand)]
+        action: Service,
+    },
+    #[command(flatten)]
+    Local(Service),
+}
+
+#[derive(Subcommand)]
+enum Service {
     Serve {
         #[arg(long)]
         port: Option<u16>,
@@ -38,13 +48,40 @@ async fn main() -> Result<()> {
     let root = cli
         .config_dir
         .unwrap_or_else(|| std::env::home_dir().unwrap().join(".config/herdr-mcp"));
-    let port = match cli.action {
+    let (queue, service) = match cli.action {
         Action::Init { machine, prefix } => return init(&root, machine, prefix),
         Action::Rotate => return rotate(&root.join("secret")),
-        Action::Serve { port } => port,
+        Action::Queue { action } => (true, action),
+        Action::Local(action) => (false, action),
     };
-    let cfg: Config = load(&root.join("config.json"))?;
-    let token = fs::read_to_string(root.join("secret"))?;
+    let (cfg, secret, db, default_port) = if queue {
+        let threads: std::collections::BTreeMap<String, String> =
+            load(&root.join("local-threads.json"))?;
+        ensure!(
+            threads.values().all(|id| valid_thread(id)),
+            "Invalid thread"
+        );
+        (
+            Config {
+                machine: "local-codex".into(),
+                tool_prefix: Some(String::new()),
+                threads: Some(threads),
+                ..Default::default()
+            },
+            "local-queue.secret",
+            "local-queue.sqlite",
+            8041,
+        )
+    } else {
+        (
+            load(&root.join("config.json"))?,
+            "secret",
+            "deliveries.sqlite",
+            8040,
+        )
+    };
+    let Service::Serve { port } = service;
+    let token = fs::read_to_string(root.join(secret))?;
     let token = token.trim();
     ensure!(safe_id(token) && token.len() >= 43, "Invalid secret");
     cfg.validate()?;
@@ -52,11 +89,12 @@ async fn main() -> Result<()> {
     hosts.extend(cfg.public_host.clone());
     let app = mcp::router(
         Arc::new(cfg),
-        root.join("deliveries.sqlite"),
+        root.join(db),
         &format!("/{token}/mcp"),
         hosts,
     );
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port.unwrap_or(8040))).await?;
+    let listener =
+        tokio::net::TcpListener::bind(("127.0.0.1", port.unwrap_or(default_port))).await?;
     println!("{}", listener.local_addr()?.port());
     axum::serve(listener, app).await?;
     Ok(())
