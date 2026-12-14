@@ -17,28 +17,26 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-import mac
-from server import create_app
+from harness import BIN, server
 
 
 @pytest.fixture
 def config():
-    return {"machine": "studio", "token": secrets.token_urlsafe(32), "agents": {}}
+    return {"machine": "studio", "tool_prefix":"", "token": secrets.token_urlsafe(32), "agents": {}}
 
 
 @asynccontextmanager
-async def connect(config, factory=create_app):
-    app = factory(**config)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as http,
-        streamable_http_client(
-            f"http://127.0.0.1:8040/{config['token']}/mcp", http_client=http
-        ) as (reader, writer, _),
-        ClientSession(reader, writer) as client,
-    ):
-        assert (await client.initialize()).serverInfo.name == config["machine"]
-        yield client
+async def connect(config):
+    with server(config) as transport:
+        async with (
+            httpx.AsyncClient(transport=transport) as http,
+            streamable_http_client(
+                f"http://127.0.0.1:8040/{config['token']}/mcp", http_client=http
+            ) as (reader, writer, _),
+            ClientSession(reader, writer) as client,
+        ):
+            assert (await client.initialize()).serverInfo.name == config["machine"]
+            yield client
 
 
 @pytest.mark.parametrize("machine", ["studio-01", "작업실"])
@@ -62,7 +60,7 @@ def test_접두사_항목이_없는_기존_설정은_이전_도구_이름을_유
 
     async def check():
         async with connect(
-            dict(mac.load_config(settings), token=secrets.token_urlsafe(32))
+            dict(json.loads(settings.read_text()), token=secrets.token_urlsafe(32))
         ) as client:
             assert {t.name for t in (await client.list_tools()).tools} == {
                 machine + "_status",
@@ -85,12 +83,12 @@ def test_새_설치에서_호스트명_또는_별칭으로_상태를_조회한�
     tmp_path, options, machine, status
 ):
     subprocess.run(
-        [sys.executable, Path(mac.__file__), "init", *options],
+        [BIN, "init", *options],
         env=dict(os.environ, HOME=str(tmp_path)),
         check=True,
     )
     directory = tmp_path / ".config" / "herdr-mcp"
-    config = mac.load_config(directory / "config.json")
+    config = json.loads((directory / "config.json").read_text())
 
     async def check():
         async with connect(
@@ -114,27 +112,26 @@ def test_새_설치에서_호스트명_또는_별칭으로_상태를_조회한�
 )
 def test_잘못된_머신_별칭이나_도구_접두사를_거부한다(config, invalid):
     with pytest.raises(ValueError):
-        create_app(**(config | invalid))
+        with server((config | invalid)):
+            pytest.fail("Invalid configuration accepted")
 
 
 def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회한다(config):
     async def check():
-        app = create_app(**config, public_host="home.example.org")
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as http,
-        ):
+        app = dict(config,public_host="home.example.org")
+        with server(app) as transport:
+            async with httpx.AsyncClient(transport=transport) as http:
 
-            async def probe(host, token):
-                return await http.post(
-                    f"https://{host}/{token}/mcp",
-                    headers={"Accept": "application/json, text/event-stream"},
-                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                )
+                async def probe(host, token):
+                    return await http.post(
+                        f"https://{host}/{token}/mcp",
+                        headers={"Accept": "application/json, text/event-stream"},
+                        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    )
 
-            assert (await probe("home.example.org", "wrong")).status_code == 404
-            assert (await probe("evil.example.org", config["token"])).status_code >= 400
-            assert (await probe("home.example.org", config["token"])).status_code == 200
+                assert (await probe("home.example.org", "wrong")).status_code == 404
+                assert (await probe("evil.example.org", config["token"])).status_code >= 400
+                assert (await probe("home.example.org", config["token"])).status_code == 200
 
     asyncio.run(check())
 
@@ -142,7 +139,8 @@ def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회�
 @pytest.mark.parametrize("token", ["", "changeme", "a" * 43 + "{anything:path}"])
 def test_안전하지_않은_비밀키로는_시작할_수_없다(config, token):
     with pytest.raises(ValueError):
-        create_app(**dict(config, token=token))
+        with server(dict(config, token=token)):
+            pytest.fail("Invalid configuration accepted")
 
 
 @pytest.fixture
@@ -612,7 +610,8 @@ def test_자동_검색은_셸로_돌아간_세션을_에이전트로_잘못_표�
 
 def test_잘못된_자동_검색_설정은_서버_시작_전에_거절한다(config):
     with pytest.raises(ValueError):
-        create_app(**config, discovery="true")
+        with server(dict(config,discovery="true")):
+            pytest.fail("Invalid configuration accepted")
 
 
 def simulate_herdr(tmp_path, monkeypatch, actions):
@@ -934,7 +933,6 @@ def test_완료된_세션은_다시_입력을_기다릴_때만_전송할_수_있
 def test_로컬에서_등록한_대화에만_한_번_예약하고_외부에는_도구를_노출하지_않는다(
     config, tmp_path, monkeypatch
 ):
-    from local_queue import create_queue_app
 
     thread = "01901234-5678-789a-abcd-000000000123"
     record = tmp_path / "calls"
@@ -956,7 +954,7 @@ printf '%s\\n' "$@" >> {shlex.quote(str(record))}
             assert "codex_queue" not in {
                 t.name for t in (await external.list_tools()).tools
             }
-        async with connect(local, create_queue_app) as client:
+        async with connect(local) as client:
             assert (await client.call_tool("codex_threads")).structuredContent == {
                 "threads": ["wiki"]
             }
@@ -985,29 +983,26 @@ printf '%s\\n' "$@" >> {shlex.quote(str(record))}
 
 
 def test_로컬_예약은_외부_호스트와_기본_서버의_인증키를_거절한다(config, tmp_path):
-    from local_queue import create_queue_app
 
     key = secrets.token_urlsafe(32)
-    app = create_queue_app(
+    app = dict(
         machine="local-codex", token=key, threads={}, receipts=tmp_path / "receipts"
     )
 
     async def check():
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as http,
-        ):
+        with server(app) as transport:
+            async with httpx.AsyncClient(transport=transport) as http:
 
-            async def probe(host, token):
-                return await http.post(
-                    f"http://{host}/{token}/mcp",
-                    headers={"Accept": "application/json, text/event-stream"},
-                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                )
+                async def probe(host, token):
+                    return await http.post(
+                        f"http://{host}/{token}/mcp",
+                        headers={"Accept": "application/json, text/event-stream"},
+                        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    )
 
-            assert (await probe("external.example.org", key)).status_code >= 400
-            assert (await probe("127.0.0.1:8041", config["token"])).status_code == 404
-            assert (await probe("127.0.0.1:8041", key)).status_code == 200
+                assert (await probe("external.example.org", key)).status_code >= 400
+                assert (await probe("127.0.0.1:8041", config["token"])).status_code == 404
+                assert (await probe("127.0.0.1:8041", key)).status_code == 200
 
     asyncio.run(check())
 
@@ -1015,7 +1010,6 @@ def test_로컬_예약은_외부_호스트와_기본_서버의_인증키를_거�
 def test_Codex가_없어_시작하지_못한_예약은_설치_후_같은_번호로_재시도할_수_있다(
     tmp_path, monkeypatch
 ):
-    from local_queue import create_queue_app
 
     monkeypatch.setenv("PATH", str(tmp_path))
     local = {
@@ -1026,7 +1020,7 @@ def test_Codex가_없어_시작하지_못한_예약은_설치_후_같은_번호�
     }
 
     async def check():
-        async with connect(local, create_queue_app) as client:
+        async with connect(local) as client:
             task = {"agent": "wiki", "message": "요약해 줘", "request_id": "retry"}
             assert (await client.call_tool("codex_queue", task)).isError
             cli = tmp_path / "codex"
@@ -1214,7 +1208,8 @@ def test_로컬_Claude는_프로세스와_대화가_일치할_때만_Herdr에_�
 )
 def test_외부_Claude와_잘못된_자동_전송_설정을_거부한다(config, override):
     with pytest.raises(ValueError):
-        create_app(**(config | {"discovery": "read"} | override))
+        with server((config | {"discovery": "read"} | override)):
+            pytest.fail("Invalid configuration accepted")
 
 
 @pytest.mark.parametrize("failure", ["source", "blocked", "missing", "shell"])
