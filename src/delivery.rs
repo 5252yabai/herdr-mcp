@@ -236,8 +236,9 @@ impl Submission {
             Self::Queue(exe, thread) => {
                 if let Some(id) = client_id
                     && let Some(client) = crate::codex::Client::connect().await
+                    && client.queue(&thread, id, message).await?
                 {
-                    return client.queue(&thread, id, message).await;
+                    return Ok("queued");
                 }
                 use std::{process::Stdio, time::Duration};
                 let mut cmd = tokio::process::Command::new(exe);

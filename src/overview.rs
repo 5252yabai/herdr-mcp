@@ -14,8 +14,8 @@ const PARALLELISM: usize = 4;
 struct Snapshot {
     alias: String,
     target: Target,
-    preview: Option<String>,
-    title: Option<String>,
+    preview: Option<Result<String>>,
+    title: Result<Option<String>>,
 }
 
 impl Agent {
@@ -34,58 +34,48 @@ impl Config {
         self.agents.contains_key(alias) || self.discovery == Discovery::Read
     }
 
-    async fn tab_title(&self, id: Option<&str>) -> Option<String> {
-        let id = id?;
-        let data = self.query(&["tab", "get", id]).await.ok()?;
+    async fn tab_title(&self, id: Option<&str>) -> Result<Option<String>> {
+        let Some(id) = id else { return Ok(None) };
+        let data = self.query(&["tab", "get", id]).await?;
         let tab = &data["tab"];
-        let label = tab["label"].as_str()?.trim();
-        (tab["tab_id"] == id && printable(label) && !label.is_empty() && !label.contains('/'))
-            .then(|| label.chars().take(80).collect())
+        let label = tab["label"].as_str().unwrap_or_default().trim();
+        Ok(
+            (tab["tab_id"] == id && printable(label) && !label.is_empty() && !label.contains('/'))
+                .then(|| label.chars().take(80).collect()),
+        )
     }
 
-    async fn inspect(
-        &self,
-        alias: String,
-        info: Agent,
-        include_preview: bool,
-    ) -> Result<Option<Snapshot>> {
-        let Some(target) = self.checked(info).await? else {
-            return Ok(None);
-        };
-        let (title, preview) = if self.shared(&alias) {
-            let title = self.tab_title(target.info.tab_id.as_deref()).await;
-            let preview = if include_preview {
-                self.visible_tail(&target, PREVIEW_LIMIT).await.ok()
-            } else {
-                None
-            };
-            (title, preview)
+    async fn inspect(&self, alias: String, target: Target, include_preview: bool) -> Snapshot {
+        let title = if self.shared(&alias) {
+            self.tab_title(target.info.tab_id.as_deref()).await
         } else {
-            (None, None)
+            Ok(None)
         };
-        Ok(Some(Snapshot {
+        let preview = if include_preview {
+            Some(self.visible_tail(&target, PREVIEW_LIMIT).await)
+        } else {
+            None
+        };
+        Snapshot {
             alias,
             target,
-            title,
             preview,
-        }))
+            title,
+        }
     }
 
     async fn verify(
         &self,
-        item: Result<Option<Snapshot>>,
+        item: Snapshot,
         current: &BTreeMap<String, Agent>,
         may_send: bool,
     ) -> Result<Option<(String, Value)>> {
-        let Some(Snapshot {
+        let Snapshot {
             alias,
             target,
             preview,
             title,
-        }) = item?
-        else {
-            return Ok(None);
-        };
+        } = item;
         let Some(info) = current.get(&alias) else {
             return Ok(None);
         };
@@ -104,11 +94,15 @@ impl Config {
             if let Some(project) = info.project() {
                 row["project"] = json!(project)
             }
-            if let Some(label) = title {
-                row["title"] = json!(label)
+            match title {
+                Ok(Some(label)) => row["title"] = json!(label),
+                Err(_) => row["title_unavailable"] = json!(true),
+                Ok(None) => {}
             }
-            if let Some(text) = preview {
-                row["preview"] = json!(text)
+            match preview {
+                Some(Ok(text)) => row["preview"] = json!(text),
+                Some(Err(_)) => row["preview_unavailable"] = json!(true),
+                None => {}
             }
         }
         Ok(Some((alias, row)))
@@ -119,13 +113,30 @@ impl Config {
         if let Some(filter) = project {
             available.retain(|alias, info| self.shared(alias) && info.project() == Some(filter));
         }
-        let inspected = stream::iter(available.into_iter().enumerate())
-            .map(|(i, (alias, info))| self.inspect(alias, info, i < MAX_PREVIEWS))
+        let mut unavailable = 0;
+        let mut remaining = MAX_PREVIEWS;
+        let mut checked = stream::iter(available)
+            .map(|(alias, info)| async move { (alias, self.checked(info).await) })
+            .buffered(PARALLELISM);
+        let mut tasks = Vec::new();
+        while let Some((alias, item)) = checked.next().await {
+            match item {
+                Ok(Some(target)) => {
+                    let include = remaining > 0 && self.shared(&alias);
+                    if include {
+                        remaining -= 1;
+                    }
+                    tasks.push(self.inspect(alias, target, include));
+                }
+                Ok(None) => {}
+                Err(_) => unavailable += 1,
+            }
+        }
+        let inspected = stream::iter(tasks)
             .buffer_unordered(PARALLELISM)
             .collect::<Vec<_>>()
             .await;
         let current = self.available().await?;
-        let mut unavailable = 0;
         let mut rows = BTreeMap::new();
         let mut verified = stream::iter(inspected)
             .map(|item| self.verify(item, &current, may_send))

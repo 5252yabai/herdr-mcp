@@ -453,3 +453,35 @@ fn receipt_is_not_completion_and_never_follows_a_replaced_agent() {
 
 #[path = "contracts/tracking.rs"]
 mod tracking;
+
+#[test]
+fn overview_distinguishes_a_failed_preview_from_a_limit_or_excluded_shell() {
+    let d = Fixture::new();
+    d.fake("codex");
+    let mut cfg = manual();
+    let mut list = vec![];
+    for i in 0..18 {
+        let mut a = agent(if i == 0 { "zsh" } else { "codex" }, THREAD);
+        let key = format!("tab-{i:02}");
+        a["terminal_id"] = json!(key);
+        a["pane_id"] = json!(key);
+        cfg["agents"][&key] = json!(key);
+        list.push(a);
+    }
+    d.listing(json!(list));
+    let api = d.start(cfg);
+    let view = api.ok("overview", json!({}));
+    let rows = view["agents"].as_object().unwrap();
+    assert_eq!(rows.len(), 17);
+    assert_eq!(
+        rows.values().filter(|v| v.get("preview").is_some()).count(),
+        16
+    );
+    assert!(rows["tab-17"].get("preview").is_none());
+    assert!(rows["tab-17"].get("preview_unavailable").is_none());
+    d.listing(json!([agent("codex", THREAD)]));
+    fs::remove_file(d.path("screen")).unwrap();
+    let partial = api.ok("overview", json!({}));
+    assert_eq!(partial["agents"]["wiki"]["preview_unavailable"], true);
+    assert_eq!(partial["agents"]["wiki"]["state"], "idle");
+}
