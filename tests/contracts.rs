@@ -49,6 +49,53 @@ fn config(extra: Value) -> Value {
 }
 
 #[test]
+fn prefixed_tools_keep_their_inputs_and_only_accept_the_advertised_names() {
+    let d = Fixture::new();
+    d.fake("codex");
+    d.codex();
+    let mut cfg = auto();
+    cfg["tool_prefix"] = json!("team_lab");
+    let api = d.start(cfg);
+    let listing = api
+        .request(&api.path, "tools/list", json!({}))
+        .send()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    let tools = listing["result"]["tools"].as_array().unwrap();
+    let send_fields = &["agent", "message", "request_id"][..];
+    let expected = [
+        ("overview", &["project"][..], &[][..]),
+        ("status", &[], &[]),
+        ("read", &["agent"], &["agent"]),
+        ("result", &["request_id"], &[]),
+        ("send", send_fields, send_fields),
+    ];
+    assert_eq!(tools.len(), expected.len());
+    for (name, fields, required) in expected {
+        let full = format!("team_lab_{name}");
+        let tool = tools.iter().find(|t| t["name"] == full).unwrap();
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["required"], json!(required));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            schema["properties"].as_object().unwrap().len(),
+            fields.len()
+        );
+        for field in fields {
+            assert_eq!(schema["properties"][field]["type"], "string");
+        }
+    }
+    let message = send("확인", "receipt");
+    for unavailable in ["send", "lab_send", "team_lab_codex_queue", "codex_queue"] {
+        api.denied(unavailable, message.clone());
+    }
+    assert_eq!(api.ok("team_lab_send", message)["delivery"], "queued");
+    api.denied("result", json!({}));
+    assert_eq!(api.ok("team_lab_result", json!({}))["receipt"], "receipt");
+}
+
+#[test]
 fn init_supports_hostname_alias_and_optional_prefix() {
     let name = String::from_utf8(
         Command::new("/bin/hostname")
