@@ -155,7 +155,7 @@ pub fn init(root: &Path, machine: Option<String>, prefix: String) -> Result<()> 
 }
 
 pub fn now() -> f64 {
-    #[cfg(all(debug_assertions, feature = "test-clock"))]
+    #[cfg(debug_assertions)]
     if let Some(file) = std::env::var_os("HERDR_TEST_CLOCK") {
         return fs::read_to_string(file).unwrap().parse().unwrap();
     }

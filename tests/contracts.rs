@@ -1,0 +1,200 @@
+mod support;
+use support::*;
+use serde_json::json;
+
+#[test]
+fn new_and_legacy_prefixes(){
+    for (machine,prefix) in [("작업실",Some("")),("studio-01",Some("")),("home",None),("work",None)]{
+        let dir=Fixture::new();
+        let mut cfg=json!({"machine":machine,"agents":{}});
+        if let Some(name)=prefix{cfg["tool_prefix"]=json!(name)}
+        let api=dir.start(cfg);
+        let p=if prefix.is_some(){String::new()}else{format!("{machine}_")};
+        assert_eq!(api.initialize()["serverInfo"]["name"],machine);
+        assert_eq!(api.tools(),vec![format!("{p}read"),format!("{p}status")]);
+        assert_eq!(api.ok(&format!("{p}status"),json!({})),json!({"machine":machine,"agents":{}}));
+    }
+}
+
+use std::{fs,process::Command,thread,time::Duration};
+use serde_json::Value;
+
+fn config(extra:Value)->Value{
+    let mut v=json!({"machine":"studio","tool_prefix":"","agents":{}});
+    v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    v
+}
+
+#[test]
+fn init_supports_hostname_alias_and_optional_prefix(){
+    let name=String::from_utf8(Command::new("/bin/hostname").arg("-s").output().unwrap().stdout).unwrap();
+    for (args,machine,tool) in [(vec![],name.trim(),"status"),(vec!["작업실","--prefix","lab"],"작업실","lab_status")]{
+        let home=tempfile::tempdir().unwrap();
+        let init=||Command::new(BIN).arg("init").args(&args).env("HOME",home.path()).output().unwrap();
+        assert!(init().status.success());
+        let root=home.path().join(".config/herdr-mcp");
+        let dir=Fixture::new();
+        let key=fs::read(root.join("secret")).unwrap();
+        assert!(!init().status.success());
+        assert_eq!(fs::read(root.join("secret")).unwrap(),key);
+        dir.write("secret",key);
+        let api=dir.start(serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap());
+        assert_eq!(api.ok(tool,json!({})),json!({"machine":machine,"agents":{}}));
+    }
+}
+
+#[test]
+fn invalid_configuration_is_rejected_before_listening(){
+    for change in [
+        json!({"machine":"  "}),json!({"machine":"a\nb"}),json!({"tool_prefix":null}),json!({"tool_prefix":"a b"}),json!({"tool_prefix":"a".repeat(58)}),
+        json!({"discovery":"true"}),json!({"session_send":["claude"],"public_host":"public.example.org"}),
+        json!({"session_send":["codex"],"discovery":"status"}),json!({"session_send":"codex"}),json!({"session_send":["shell"]}),
+        json!({"session_send":["codex"],"session_aliases":{"wiki":"not-a-uuid"}})
+    ]{
+        let d=Fixture::new();
+        let mut cfg=config(json!({"discovery":"read"}));
+        cfg.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        d.write("config.json",cfg.to_string());
+        rejected(&d);
+    }
+    for key in [String::new(),"changeme".into(),format!("{KEY}{{anything:path}}")]{
+        let d=Fixture::new();
+        d.write("config.json",config(json!({})).to_string());
+        d.write("secret",key);
+        rejected(&d)
+    }
+}
+fn rejected(d:&Fixture){
+    let mut child=d.command().args(["serve","--port","0"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    for _ in 0..1000{
+        if let Some(exit)=child.try_wait().unwrap(){assert_eq!(exit.code(),Some(1));return}
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _=child.kill(); let _=child.wait();
+    panic!("expected invalid startup to fail")
+}
+
+#[test]
+fn secret_endpoint_checks_host_origin_path_and_queue_isolation(){
+    let d=Fixture::new();
+    for mut api in [d.start(config(json!({"public_host":"home.example.org"}))),d.launch(json!({}),"queue")]{
+        let queue=api.tools().iter().any(|k|k=="codex_queue");
+        if !queue {api.host="home.example.org".into();}
+        let path=if queue {format!("/{KEY}/mcp")}else{"/wrong/mcp".into()};
+        assert_eq!(api.request(&path,"tools/list",json!({})).send().unwrap().status(),404);
+        assert!(api.request(&api.path,"tools/list",json!({})).header("Origin","https://evil.example.org").send().unwrap().status().is_client_error());
+        assert_eq!(api.request(&api.path,"tools/list",json!({})).send().unwrap().status(),200);
+        api.host="evil.example.org".into();
+        assert!(api.request(&api.path,"tools/list",json!({})).send().unwrap().status().is_client_error());
+    }
+}
+
+#[test]
+fn validates_message_request_id_and_write_permission(){
+    let d=Fixture::new(); d.fake("codex");
+    let api=d.start(manual());
+    for msg in ["  ","yes\nnext"," /exit","!command","\x1b[A","-h",&"a".repeat(1001)]{
+        api.denied("send",send(msg,"ok"));
+    }
+    for key in ["","id/1",&"a".repeat(65)]{api.denied("send",send("hello",key));}
+    let mut cfg=manual();
+    cfg["writable"]=json!([]);
+    d.start(cfg).denied("send",send("check","id"));
+    let mut a=agent("codex",THREAD);
+    a["agent_status"]=json!("blocked");
+    d.listing(json!([a]));
+    api.denied("send",send("yes","id"));
+    assert!(!d.path("calls").exists());
+    d.listing(json!([agent("codex",THREAD)]));
+    assert_eq!(api.ok("send",send(&"a".repeat(1000),&"a".repeat(64)))["delivery"],"submitted");
+}
+
+#[test]
+fn concurrent_and_restarted_sends_keep_first_receipt(){
+    let d=Fixture::new(); d.fake("codex");
+    let first={
+        let api=d.start(manual());
+        thread::scope(|s|{
+            let pending:Vec<_>=(0..3).map(|i|{
+                let api=&api;
+                s.spawn(move||api.ok("send",send("동시 요청",&format!("id-{i}"))))
+            }).collect();
+            let results:Vec<_>=pending.into_iter().map(|p|p.join().unwrap()).collect();
+            assert!(results.iter().all(|v|v==&results[0]));
+            results[0].clone()
+        })
+    };
+    let api=d.start(manual());
+    for id in ["id-1","new"]{
+        assert_eq!(api.ok("send",send("동시 요청",id)),first);
+        api.denied("send",send("changed",id));
+    }
+    assert_eq!(fs::read_to_string(d.path("calls")).unwrap(),"pane\np1\n동시 요청\n");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn identical_messages_are_deduplicated_for_five_minutes(){
+    let d=Fixture::new();d.fake("codex");d.write("clock","1000");
+    let api=d.start(manual());
+    for (time,id,receipt) in [(1000,"initial","initial"),(1299,"before","initial"),(1300,"after","after"),(1601,"initial","initial")]{
+        d.write("clock",time.to_string());
+        assert_eq!(api.ok("send",send("hello",id))["receipt"],receipt);
+    }
+}
+
+#[test]
+fn disconnected_delivery_stays_uncertain(){
+    let d=Fixture::new(); d.fake("codex"); d.write("fail","");
+    let api=d.start(manual());
+    for _ in 0..2{assert_eq!(api.ok("send",send("check","one")),json!({"receipt":"one","delivery":"uncertain"}))}
+    assert_eq!(fs::read_to_string(d.path("calls")).unwrap().lines().count(),3);
+}
+
+#[test]
+fn slow_delivery_does_not_block_status(){
+    let d=Fixture::new(); d.fake("codex");d.write("wait","");
+    let api=d.start(manual());
+    thread::scope(|s|{
+        let pending=s.spawn(||api.ok("send",send("hello","one")));
+        for _ in 0..1000{if d.path("calls").exists(){break}thread::sleep(Duration::from_millis(10))}
+        assert!(d.path("calls").exists());
+        assert_eq!(api.ok("status",json!({}))["agents"]["wiki"],"idle");
+        assert!(!pending.is_finished());
+        fs::remove_file(d.path("wait")).unwrap();
+        assert_eq!(pending.join().unwrap()["delivery"],"submitted");
+    });
+}
+
+#[test]
+fn terminal_checks_and_screen_limit(){
+    let d=Fixture::new();d.fake("codex");
+    d.process(json!({"shell_pid":1,"foreground_processes":[{"name":"codex","pid":4}]}));
+    let api=d.start(manual());
+    let visible="x".repeat(1999)+"끝";
+    d.write("screen",format!("older{visible}"));
+    assert_eq!(api.ok("read",json!({"agent":"wiki"}))["screen"],visible);
+    api.denied("send",send("wrong pane","one"));
+    d.write("changed",json!({"result":{"process_info":{"foreground_processes":[{"name":"codex","pid":5}]}}}).to_string());
+    api.denied("read",json!({"agent":"wiki"}));
+    fs::remove_file(d.path("process")).unwrap();
+    api.denied("status",json!({}));
+}
+
+#[test]
+fn done_requires_confirmed_idle_and_no_blocker(){
+    let d=Fixture::new();d.fake("codex");
+    let mut a=agent("codex",THREAD);a["agent_status"]=json!("done");d.listing(json!([a]));
+    let api=d.start(manual());
+    for (field,value) in [("visible_blocker",json!(true)),("state",json!("blocked")),("visible_idle",json!(false)),("visible_working",json!(true))]{
+        let mut state=json!({"agent":"codex","manifest_source":"local","state":"idle","visible_idle":true,"visible_working":false,"visible_blocker":false});
+        state[field]=value;
+        d.write("explain",state.to_string());api.denied("send",send("ok","request"));
+    }
+    assert!(!d.path("calls").exists());
+    d.write("explain",json!({"agent":"codex","manifest_source":"local","state":"idle","visible_idle":true,"visible_working":false,"visible_blocker":false}).to_string());
+    assert_eq!(api.ok("send",send("ok","request"))["delivery"],"submitted");
+}
+
+#[path="contracts/sessions.rs"]
+mod sessions;
