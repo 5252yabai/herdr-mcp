@@ -60,3 +60,5 @@ herdr-mcp rotate &&
 ```
 
 같은 맥의 클라이언트에는 새 URL을 등록합니다. 외부 클라이언트는 [OAuth로 연결](remote.md)하세요.
+
+전환 전에 기본 서버로 보낸 요청은 같은 맥에서 `result(request_id)`로 확인하세요. OAuth 연결에서는 이전 요청을 조회하거나 같은 ID로 재시도할 수 없습니다.

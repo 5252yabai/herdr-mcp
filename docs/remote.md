@@ -41,8 +41,8 @@ herdr-mcp remote install "$host" "$CLIENT_ID_URL" "$CALLBACK_URL" &&
 
 | 허용할 권한 | 해당 맥에서 실행 |
 | --- | --- |
-| 읽기 | `herdr-mcp remote pair \| pbcopy` |
-| 읽기와 전송 | `herdr-mcp remote pair --send \| pbcopy` |
+| 읽기 · `overview`, `status`, `read` | `herdr-mcp remote pair \| pbcopy` |
+| 전송과 결과 조회 추가 · `send`, `result` | `herdr-mcp remote pair --send \| pbcopy` |
 
 직접 연 승인 페이지에 **5분 안에** 코드를 붙여넣으세요. 요청 범위를 생략하면 코드로 권한을 정합니다. 새로 승인하면 이전 연결은 끊깁니다.
 

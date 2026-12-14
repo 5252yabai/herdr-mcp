@@ -43,6 +43,17 @@ impl Config {
     }
 }
 
+impl Server {
+    fn may_send(&self, ctx: &RequestContext<RoleServer>) -> bool {
+        !self.2
+            || ctx
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .and_then(|p| p.extensions.get::<crate::oauth::Permission>())
+                .is_some_and(|v| v.0)
+    }
+}
+
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
@@ -52,7 +63,7 @@ impl ServerHandler for Server {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let tool = |name, description: &'static str, params: &[&str]| {
             let properties: JsonObject = params
@@ -108,7 +119,7 @@ impl ServerHandler for Server {
                 &["agent"],
             ),
         ];
-        if self.0.sending() {
+        if self.0.sending() && self.may_send(&ctx) {
             tools.push(result_tool("result"));
             tools.push(tool("send","Send only on explicit request to the exact status alias. Reuse request_id for retries. Queued means accepted, not completed.", &["agent","message","request_id"]));
         }
@@ -119,12 +130,7 @@ impl ServerHandler for Server {
         req: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let allowed = !self.2
-            || ctx
-                .extensions
-                .get::<axum::http::request::Parts>()
-                .and_then(|p| p.extensions.get::<crate::oauth::Permission>())
-                .is_some_and(|v| v.0);
+        let allowed = self.may_send(&ctx);
         let args = req.arguments.unwrap_or_default();
         let arg = |name: &str| args.get(name).and_then(|v| v.as_str()).unwrap_or("");
         let result = if let Some(threads) = &self.0.threads {

@@ -98,7 +98,8 @@ fn legacy_public_host_cannot_enable_a_secret_endpoint() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("public_host"));
-    rejected(&d);
+    rejected(&d, &["serve"]);
+    rejected(&d, &["remote", "serve"]);
 
     cfg["public_host"] = Value::Null;
     d.write("config.json", cfg.to_string());
@@ -132,7 +133,7 @@ fn invalid_configuration_is_rejected_before_listening() {
             .unwrap()
             .extend(change.as_object().unwrap().clone());
         d.write("config.json", cfg.to_string());
-        rejected(&d);
+        rejected(&d, &["serve"]);
     }
     for key in [
         String::new(),
@@ -142,13 +143,14 @@ fn invalid_configuration_is_rejected_before_listening() {
         let d = Fixture::new();
         d.write("config.json", config(json!({})).to_string());
         d.write("secret", key);
-        rejected(&d)
+        rejected(&d, &["serve"])
     }
 }
-fn rejected(d: &Fixture) {
+fn rejected(d: &Fixture, service: &[&str]) {
     let mut child = d
         .command()
-        .args(["serve", "--port", "0"])
+        .args(service)
+        .args(["--port", "0"])
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();

@@ -127,12 +127,28 @@ fn only_oauth_tokens_authorize_the_forwarded_mcp_endpoint() {
         assert_eq!(list("/mcp").bearer_auth(key).send().unwrap().status(), 401);
     }
     let token = tokens(&api, &grant(&d, &api, CLIENT, "read"));
+    assert_eq!(
+        list("/mcp")
+            .bearer_auth(token["refresh_token"].as_str().unwrap())
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
     let response = list("/mcp")
         .bearer_auth(token["access_token"].as_str().unwrap())
         .send()
         .unwrap();
     assert_eq!(response.status(), 200);
-    assert!(response.json::<Value>().unwrap()["result"]["tools"].is_array());
+    let tools = response.json::<Value>().unwrap()["result"]["tools"].clone();
+    let mut names: Vec<_> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["overview", "read", "status"]);
 }
 
 #[test]
@@ -388,4 +404,35 @@ fn registered_client_tracks_repeated_refresh_across_restart_without_scope_escala
     let expired = exchange(&api, &refresh(client, &last));
     assert_eq!(expired.status(), 400);
     assert_eq!(expired.json::<Value>().unwrap()["error"], "invalid_grant");
+}
+
+#[test]
+fn rotating_the_default_key_preserves_queue_and_oauth_access() {
+    let d = Fixture::new();
+    let api = remote(&d);
+    let token = tokens(&api, &grant(&d, &api, CLIENT, "read send"));
+    drop(api);
+    let old_path = d.start(auto()).path;
+    let queue_path = d.launch(json!({"docs":THREAD}), "queue").path;
+    assert!(d.command().arg("rotate").status().unwrap().success());
+
+    let local = d.start(auto());
+    assert_eq!(
+        local
+            .request(&old_path, "tools/list", json!({}))
+            .send()
+            .unwrap()
+            .status(),
+        404
+    );
+    assert!(!local.tools().is_empty());
+    let queue = d.launch(json!({"docs":THREAD}), "queue");
+    assert_eq!(queue.path, queue_path);
+    assert!(queue.tools().iter().any(|name| name == "codex_queue"));
+    let mut api = remote(&d);
+    api.bearer = Some(token["access_token"].as_str().unwrap().into());
+    assert_eq!(
+        api.tools(),
+        ["overview", "read", "result", "send", "status"]
+    );
 }
