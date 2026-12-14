@@ -506,3 +506,25 @@ fn overview_distinguishes_a_failed_preview_from_a_limit_or_excluded_shell() {
     assert_eq!(partial["agents"]["wiki"]["preview_unavailable"], true);
     assert_eq!(partial["agents"]["wiki"]["state"], "idle");
 }
+
+#[test]
+fn local_services_refuse_forwarded_requests_even_with_a_local_host_header() {
+    let d = Fixture::new();
+    for api in [d.start(config(json!({}))), d.launch(json!({}), "queue")] {
+        for (header, value) in [
+            ("Forwarded", "for=192.0.2.1"),
+            ("X-Forwarded-For", "192.0.2.1"),
+            ("X-Forwarded-Host", HOST),
+            ("X-Forwarded-Proto", "https"),
+            ("X-Real-IP", "192.0.2.1"),
+        ] {
+            let response = api
+                .request(&api.path, "tools/list", json!({}))
+                .header(header, value)
+                .send()
+                .unwrap();
+            assert_eq!(response.status(), 403, "{header}");
+        }
+        assert!(!api.tools().is_empty());
+    }
+}

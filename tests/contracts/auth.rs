@@ -114,6 +114,28 @@ fn resource_and_authorization_metadata_and_missing_tokens() {
 }
 
 #[test]
+fn only_oauth_tokens_authorize_the_forwarded_mcp_endpoint() {
+    let d = Fixture::new();
+    let api = remote(&d);
+    let queue_key = fs::read_to_string(d.path("local-queue.secret")).unwrap();
+    let list = |path: &str| {
+        api.request(path, "tools/list", json!({}))
+            .header("X-Forwarded-Proto", "https")
+    };
+    for key in [KEY, queue_key.trim()] {
+        assert_eq!(list(&format!("/{key}/mcp")).send().unwrap().status(), 404);
+        assert_eq!(list("/mcp").bearer_auth(key).send().unwrap().status(), 401);
+    }
+    let token = tokens(&api, &grant(&d, &api, CLIENT, "read"));
+    let response = list("/mcp")
+        .bearer_auth(token["access_token"].as_str().unwrap())
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.json::<Value>().unwrap()["result"]["tools"].is_array());
+}
+
+#[test]
 fn authorization_code_is_bound_to_pkce_resource_and_single_use() {
     let d = Fixture::new();
     let api = remote(&d);

@@ -7,6 +7,12 @@ mod mcp;
 mod overview;
 mod result;
 use anyhow::{Result, ensure};
+use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::Response,
+};
 use clap::{Parser, Subcommand};
 mod config;
 mod oauth;
@@ -164,9 +170,21 @@ async fn main() -> Result<()> {
         &format!("/{token}/mcp"),
         vec!["127.0.0.1".into(), "localhost".into()],
         false,
-    );
+    )
+    .layer(middleware::from_fn(local_only));
     serve(app, port.unwrap_or(default_port)).await
 }
+
+async fn local_only(request: Request, next: Next) -> Result<Response, StatusCode> {
+    if request.headers().keys().any(|header| {
+        let name = header.as_str();
+        matches!(name, "forwarded" | "x-real-ip") || name.starts_with("x-forwarded-")
+    }) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(next.run(request).await)
+}
+
 async fn serve(app: axum::Router, port: u16) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("{}", listener.local_addr()?.port());
