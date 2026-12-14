@@ -22,7 +22,12 @@ from harness import BIN, server
 
 @pytest.fixture
 def config():
-    return {"machine": "studio", "tool_prefix":"", "token": secrets.token_urlsafe(32), "agents": {}}
+    return {
+        "machine": "studio",
+        "tool_prefix": "",
+        "token": secrets.token_urlsafe(32),
+        "agents": {},
+    }
 
 
 @asynccontextmanager
@@ -118,7 +123,7 @@ def test_잘못된_머신_별칭이나_도구_접두사를_거부한다(config, 
 
 def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회한다(config):
     async def check():
-        app = dict(config,public_host="home.example.org")
+        app = dict(config, public_host="home.example.org")
         with server(app) as transport:
             async with httpx.AsyncClient(transport=transport) as http:
 
@@ -130,8 +135,12 @@ def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회�
                     )
 
                 assert (await probe("home.example.org", "wrong")).status_code == 404
-                assert (await probe("evil.example.org", config["token"])).status_code >= 400
-                assert (await probe("home.example.org", config["token"])).status_code == 200
+                assert (
+                    await probe("evil.example.org", config["token"])
+                ).status_code >= 400
+                assert (
+                    await probe("home.example.org", config["token"])
+                ).status_code == 200
 
     asyncio.run(check())
 
@@ -458,18 +467,22 @@ exec {shlex.quote(shutil.which("herdr"))} "$@"
     asyncio.run(check())
 
 
-def test_같은_문장도_오분이_지나면_새_요청으로_보낼_수_있다(writable, monkeypatch):
+def test_같은_문장도_오분이_지나면_새_요청으로_보낼_수_있다(
+    writable, monkeypatch, tmp_path
+):
+    clock = tmp_path / "clock"
+    monkeypatch.setenv("HERDR_TEST_CLOCK", str(clock))
+
     async def check():
         async with connect(writable) as client:
 
             async def submit(key, now):
-                with monkeypatch.context() as clock:
-                    clock.setattr(time, "time", lambda: now)
-                    result = await client.call_tool(
-                        "send",
-                        {"agent": "wiki", "message": "check", "request_id": key},
-                    )
-                    return result.structuredContent["receipt"]
+                clock.write_text(str(now))
+                result = await client.call_tool(
+                    "send",
+                    {"agent": "wiki", "message": "check", "request_id": key},
+                )
+                return result.structuredContent["receipt"]
 
             assert await submit("initial", 1000) == "initial"
             assert await submit("before", 1299) == "initial"
@@ -610,7 +623,7 @@ def test_자동_검색은_셸로_돌아간_세션을_에이전트로_잘못_표�
 
 def test_잘못된_자동_검색_설정은_서버_시작_전에_거절한다(config):
     with pytest.raises(ValueError):
-        with server(dict(config,discovery="true")):
+        with server(dict(config, discovery="true")):
             pytest.fail("Invalid configuration accepted")
 
 
@@ -1001,7 +1014,9 @@ def test_로컬_예약은_외부_호스트와_기본_서버의_인증키를_거�
                     )
 
                 assert (await probe("external.example.org", key)).status_code >= 400
-                assert (await probe("127.0.0.1:8041", config["token"])).status_code == 404
+                assert (
+                    await probe("127.0.0.1:8041", config["token"])
+                ).status_code == 404
                 assert (await probe("127.0.0.1:8041", key)).status_code == 200
 
     asyncio.run(check())

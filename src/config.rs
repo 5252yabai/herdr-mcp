@@ -151,3 +151,14 @@ pub fn init(root: &Path, machine: Option<String>, prefix: String) -> Result<()> 
     serde_json::to_writer_pretty(file, &cfg)?;
     rotate(&root.join("secret"))
 }
+
+pub fn now() -> f64 {
+    #[cfg(all(debug_assertions, feature = "test-clock"))]
+    if let Some(file) = std::env::var_os("HERDR_TEST_CLOCK") {
+        return fs::read_to_string(file).unwrap().parse().unwrap();
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}

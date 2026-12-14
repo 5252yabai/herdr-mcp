@@ -1,3 +1,5 @@
+mod delivery;
+mod herdr;
 mod mcp;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -48,7 +50,12 @@ async fn main() -> Result<()> {
     cfg.validate()?;
     let mut hosts = vec!["127.0.0.1".to_string(), "localhost".to_string()];
     hosts.extend(cfg.public_host.clone());
-    let app = mcp::router(Arc::new(cfg), &format!("/{token}/mcp"), hosts);
+    let app = mcp::router(
+        Arc::new(cfg),
+        root.join("deliveries.sqlite"),
+        &format!("/{token}/mcp"),
+        hosts,
+    );
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port.unwrap_or(8040))).await?;
     println!("{}", listener.local_addr()?.port());
     axum::serve(listener, app).await?;
