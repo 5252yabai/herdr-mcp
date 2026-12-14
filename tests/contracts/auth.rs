@@ -214,6 +214,17 @@ fn successful_refresh_restarts_ninety_days_but_access_still_expires_in_fifteen_m
     let last = tokens(&api, &refresh(CLIENT, &next));
     assert_eq!(last["expires_in"], 900);
 
+    let list_tools = || {
+        api.request("/mcp", "tools/list", json!({}))
+            .bearer_auth(last["access_token"].as_str().unwrap())
+            .send()
+            .unwrap()
+            .status()
+    };
+    clock(90 * DAY + 899);
+    assert_eq!(list_tools(), 200);
+    clock(90 * DAY + 900);
+    assert_eq!(list_tools(), 401);
     clock(180 * DAY - 1);
     let mut invalid = refresh(CLIENT, &last);
     invalid["scope"] = json!("read send");
@@ -349,7 +360,10 @@ fn registered_client_tracks_repeated_refresh_across_restart_without_scope_escala
     assert_eq!(last["expires_in"], 900);
     drop(api);
 
-    day(268);
+    day(267);
     let api = remote(&d);
-    assert_eq!(exchange(&api, &refresh(client, &last)).status(), 400);
+    day(268);
+    let expired = exchange(&api, &refresh(client, &last));
+    assert_eq!(expired.status(), 400);
+    assert_eq!(expired.json::<Value>().unwrap()["error"], "invalid_grant");
 }
