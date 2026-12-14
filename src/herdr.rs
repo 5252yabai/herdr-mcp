@@ -15,6 +15,9 @@ use tokio::{process::Command, time::timeout};
 pub struct Agent {
     pub terminal_id: String,
     pub pane_id: String,
+    pub tab_id: Option<String>,
+    pub cwd: Option<String>,
+    pub foreground_cwd: Option<String>,
     agent: Option<String>,
     agent_status: Option<String>,
     #[serde(default)]

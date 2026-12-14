@@ -394,3 +394,32 @@ fn overview_returns_bounded_previews_only_for_shared_screens() {
             .is_empty()
     );
 }
+
+#[test]
+fn project_lookup_keeps_same_named_sessions_distinct_and_hides_paths() {
+    let d = Fixture::new();
+    d.fake("codex");
+    let mut a = agent("codex", THREAD);
+    a["cwd"] = json!("/private/team/wiki");
+    a["tab_id"] = json!("tab-1");
+    let mut b = agent("codex", "01901234-5678-789a-abcd-000000000124");
+    b["terminal_id"] = json!("t2");
+    b["pane_id"] = json!("p2");
+    b["foreground_cwd"] = json!("/elsewhere/wiki");
+    d.listing(json!([a, b]));
+    let api = d.start(auto());
+    let result = api.ok("overview", json!({"project":"wiki"}));
+    assert_eq!(result["agents"].as_object().unwrap().len(), 2);
+    assert_eq!(result["agents"]["wiki"]["project"], "wiki");
+    assert_eq!(result["agents"]["wiki"]["title"], "Review");
+    assert!(!result.to_string().contains("/private"));
+    assert_eq!(
+        api.ok("overview", json!({"project":"other"}))["agents"],
+        json!({})
+    );
+    let private = d
+        .start(config(json!({"discovery":"status"})))
+        .ok("overview", json!({}));
+    assert!(!private.to_string().contains("wiki"));
+    assert!(!private.to_string().contains("Review"));
+}

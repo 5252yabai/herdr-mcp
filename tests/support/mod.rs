@@ -231,6 +231,7 @@ impl Fixture {
             r#"
 case "$3 $4" in
  "agent list") /bin/cat list;;
+ "tab get") echo '{"result":{"tab":{"tab_id":"tab-1","label":"Review"}}}';;
  "agent explain")
     if [ "${8:-}" = other ]; then echo '{}'; else /bin/cat explain; fi;;
  "agent get") /bin/cat current;;
