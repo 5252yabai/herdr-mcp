@@ -267,17 +267,23 @@ herdr-mcp rotate
 <details>
 <summary><strong>개발 및 호환성 테스트</strong></summary>
 
-Rust 서버를 임시 포트에서 실행하고 Python MCP 클라이언트로 호출한다. 테스트에는 Python 3.12 이상, Herdr, C 컴파일러가 필요하다.
+`cargo test`로 MCP, OAuth, 전송 기록과 격리된 Herdr 세션을 검증한다. Herdr와 C 컴파일러가 필요하다. Python 3.12 이상은 별도 MCP 클라이언트 호환성 테스트에서만 사용한다.
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked --features test-clock
+cargo test --locked
+```
+
+Python 클라이언트 호환성 확인
+
+```sh
+cargo build --locked
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 .venv/bin/pytest -q tests
 ```
 
-`test-clock`은 디버그 빌드에서만 테스트 시간을 바꾼다. 배포본은 `cargo build --release --locked`로 만든다.
+디버그 빌드에서만 `HERDR_TEST_CLOCK`으로 테스트 시간을 바꿀 수 있다. 배포본은 `cargo build --release --locked`로 만든다.
 
 </details>

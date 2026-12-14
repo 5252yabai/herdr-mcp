@@ -1,123 +1,234 @@
-use reqwest::blocking::{Client,RequestBuilder};
-use serde_json::{json,Value};
-use std::{fs,path::{Path,PathBuf},process::{Child,Command,Stdio},io::{BufRead,BufReader},time::Duration,os::unix::fs::PermissionsExt};
+use reqwest::blocking::{Client, RequestBuilder};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
 use tempfile::TempDir;
 
-pub const BIN:&str=env!("CARGO_BIN_EXE_herdr-mcp");
-pub const KEY:&str="mcp_000000000000000000000000000000000000000";
-pub const THREAD:&str="01901234-5678-789a-abcd-000000000123";
-pub const HOST:&str="work.example.org";
-pub const ISSUER:&str="https://work.example.org";
-pub const RESOURCE:&str="https://work.example.org/mcp";
-pub const CLIENT:&str="https://client.example.org/client.json";
-pub const CALLBACK:&str="https://client.example.org/callback/";
+pub const BIN: &str = env!("CARGO_BIN_EXE_herdr-mcp");
+pub const KEY: &str = "mcp_000000000000000000000000000000000000000";
+pub const THREAD: &str = "01901234-5678-789a-abcd-000000000123";
+pub const HOST: &str = "work.example.org";
+pub const ISSUER: &str = "https://work.example.org";
+pub const RESOURCE: &str = "https://work.example.org/mcp";
+pub const CLIENT: &str = "https://client.example.org/client.json";
+pub const CALLBACK: &str = "https://client.example.org/callback/";
 
 pub struct Fixture(TempDir);
-impl Fixture{
-    pub fn new()->Self {
-        let dir=Self(tempfile::tempdir().unwrap());
-        dir.write("secret",KEY);
-        dir.write("local-queue.secret","queue_0000000000000000000000000000000000000");
-        dir.write("remote.json",json!({"host":HOST,"client_id":CLIENT,"callback":CALLBACK}).to_string());
+impl Fixture {
+    pub fn new() -> Self {
+        let dir = Self(tempfile::tempdir().unwrap());
+        dir.write("secret", KEY);
+        dir.write(
+            "local-queue.secret",
+            "queue_0000000000000000000000000000000000000",
+        );
+        dir.write(
+            "remote.json",
+            json!({"host":HOST,"client_id":CLIENT,"callback":CALLBACK}).to_string(),
+        );
         dir
     }
-    pub fn dir(&self)->&Path{ self.0.path() }
-    pub fn path(&self,name:&str)->PathBuf{ self.dir().join(name) }
-    pub fn write(&self,name:&str,data:impl AsRef<[u8]>){
-        let p=self.path(name);
+    pub fn dir(&self) -> &Path {
+        self.0.path()
+    }
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir().join(name)
+    }
+    pub fn write(&self, name: &str, data: impl AsRef<[u8]>) {
+        let p = self.path(name);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p,data).unwrap()
+        fs::write(p, data).unwrap()
     }
-    pub fn script(&self,name:&str,body:&str){
-        self.write(name,format!("#!/bin/sh\nset -eu\n{body}\n"));
-        fs::set_permissions(self.path(name),fs::Permissions::from_mode(0o700)).unwrap()
+    pub fn script(&self, name: &str, body: &str) {
+        self.write(name, format!("#!/bin/sh\nset -eu\n{body}\n"));
+        fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o700)).unwrap()
     }
-    pub fn command(&self)->Command{
-        let mut c=Command::new(BIN);
-        c.arg("--config-dir").arg(self.dir()).env("HOME",self.dir()).env("PATH",self.dir()).current_dir(self.dir()).stdin(Stdio::null());
-        if self.path("real").exists(){
-            c.env("HOME",std::env::home_dir().unwrap());
+    pub fn command(&self) -> Command {
+        let mut c = Command::new(BIN);
+        c.arg("--config-dir")
+            .arg(self.dir())
+            .env("HOME", self.dir())
+            .env("PATH", self.dir())
+            .current_dir(self.dir())
+            .stdin(Stdio::null());
+        if self.path("real").exists() {
+            c.env("HOME", std::env::home_dir().unwrap());
         }
-        if self.path("clock").exists(){c.env("HERDR_TEST_CLOCK",self.path("clock"));}
+        if self.path("clock").exists() {
+            c.env("HERDR_TEST_CLOCK", self.path("clock"));
+        }
         c
     }
-    pub fn start(&self,cfg:Value)->Api{ self.launch(cfg,"") }
-    pub fn launch(&self,cfg:Value,mode:&str)->Api{
-        self.write(if mode=="queue"{"local-threads.json"}else{"config.json"},cfg.to_string());
-        let mut command=self.command();
-        if !mode.is_empty(){command.arg(mode);}
-        let mut child=command.args(["serve","--port","0"]).stdout(Stdio::piped()).spawn().unwrap();
-        let stdout=child.stdout.take().unwrap();
-        let process=Process(child);
-        let (tx,rx)=std::sync::mpsc::channel();
-        std::thread::spawn(move||{let _=tx.send(BufReader::new(stdout).lines().next());});
-        let port=rx.recv_timeout(Duration::from_secs(10)).unwrap().expect("startup failed").unwrap().parse::<u16>().unwrap();
-        let (host,path)=if mode=="remote"{(HOST.to_string(),"/mcp".into())}else{
-            let key=fs::read_to_string(self.path(if mode=="queue"{"local-queue.secret"}else{"secret"})).unwrap();
-            (format!("127.0.0.1:{port}"),format!("/{}/mcp",key.trim()))
+    pub fn start(&self, cfg: Value) -> Api {
+        self.launch(cfg, "")
+    }
+    pub fn launch(&self, cfg: Value, mode: &str) -> Api {
+        self.write(
+            if mode == "queue" {
+                "local-threads.json"
+            } else {
+                "config.json"
+            },
+            cfg.to_string(),
+        );
+        let mut command = self.command();
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let mut child = command
+            .args(["serve", "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let process = Process(child);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(BufReader::new(stdout).lines().next());
+        });
+        let port = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .expect("startup failed")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let (host, path) = if mode == "remote" {
+            (HOST.to_string(), "/mcp".into())
+        } else {
+            let key = fs::read_to_string(self.path(if mode == "queue" {
+                "local-queue.secret"
+            } else {
+                "secret"
+            }))
+            .unwrap();
+            (format!("127.0.0.1:{port}"), format!("/{}/mcp", key.trim()))
         };
-        Api{_process:process,http:Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(12)).build().unwrap(),base:format!("http://127.0.0.1:{port}"),host,path,bearer:None}
+        Api {
+            _process: process,
+            http: Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(12))
+                .build()
+                .unwrap(),
+            base: format!("http://127.0.0.1:{port}"),
+            host,
+            path,
+            bearer: None,
+        }
     }
 }
 
 pub struct Process(pub Child);
-impl Drop for Process{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
-
-pub struct Api{
-    _process:Process,
-    http:Client,
-    base:String,
-    pub host:String,
-    pub path:String,
-    pub bearer:Option<String>,
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
-impl Api{
-    pub fn post(&self,path:&str)->RequestBuilder{ self.http.post(format!("{}{path}",self.base)).header("Host",&self.host) }
-    pub fn get(&self,path:&str)->RequestBuilder{ self.http.get(format!("{}{path}",self.base)).header("Host",&self.host) }
-    pub fn request(&self,path:&str,method:&str,params:Value)->RequestBuilder{
-        let mut req=self.post(path).header("Accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
-        if let Some(token)=&self.bearer { req=req.bearer_auth(token); }
+
+pub struct Api {
+    _process: Process,
+    http: Client,
+    base: String,
+    pub host: String,
+    pub path: String,
+    pub bearer: Option<String>,
+}
+impl Api {
+    pub fn post(&self, path: &str) -> RequestBuilder {
+        self.http
+            .post(format!("{}{path}", self.base))
+            .header("Host", &self.host)
+    }
+    pub fn get(&self, path: &str) -> RequestBuilder {
+        self.http
+            .get(format!("{}{path}", self.base))
+            .header("Host", &self.host)
+    }
+    pub fn request(&self, path: &str, method: &str, params: Value) -> RequestBuilder {
+        let mut req = self
+            .post(path)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
+        if let Some(token) = &self.bearer {
+            req = req.bearer_auth(token);
+        }
         req
     }
-    fn rpc(&self,method:&str,params:Value)->Value{
-        let response=self.request(&self.path,method,params).send().unwrap().error_for_status().unwrap().json::<Value>().unwrap();
-        assert!(response.get("error").is_none(),"{response}");
+    fn rpc(&self, method: &str, params: Value) -> Value {
+        let response = self
+            .request(&self.path, method, params)
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap();
+        assert!(response.get("error").is_none(), "{response}");
         response["result"].clone()
     }
-    pub fn initialize(&self)->Value{
+    pub fn initialize(&self) -> Value {
         self.rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}))
     }
-    pub fn tools(&self)->Vec<String>{
-        let mut names:Vec<_>=self.rpc("tools/list",json!({}))["tools"].as_array().unwrap().iter().map(|t|t["name"].as_str().unwrap().to_owned()).collect();
-        names.sort(); names
+    pub fn tools(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.rpc("tools/list", json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
     }
-    fn call(&self,tool:&str,args:Value)->Value{self.rpc("tools/call",json!({"name":tool,"arguments":args}))}
-    pub fn ok(&self,tool:&str,args:Value)->Value{
-        let r=self.call(tool,args);
-        assert_ne!(r["isError"],true,"{tool} failed: {r}");
+    fn call(&self, tool: &str, args: Value) -> Value {
+        self.rpc("tools/call", json!({"name":tool,"arguments":args}))
+    }
+    pub fn ok(&self, tool: &str, args: Value) -> Value {
+        let r = self.call(tool, args);
+        assert_ne!(r["isError"], true, "{tool} failed: {r}");
         r["structuredContent"].clone()
     }
-    pub fn denied(&self,tool:&str,args:Value){
-        let r=self.call(tool,args);
-        assert_eq!(r["isError"],true,"{tool} unexpectedly succeeded");
+    pub fn denied(&self, tool: &str, args: Value) {
+        let r = self.call(tool, args);
+        assert_eq!(r["isError"], true, "{tool} unexpectedly succeeded");
         assert!(r["structuredContent"].is_null());
     }
 }
 
-pub fn agent(kind:&str,thread:&str)->Value{
+pub fn agent(kind: &str, thread: &str) -> Value {
     json!({"terminal_id":"t1","pane_id":"p1","agent":kind,"agent_status":"idle","agent_session":{"agent":kind,"source":format!("herdr:{kind}"),"kind":"id","value":thread}})
 }
 
-impl Fixture{
-    pub fn listing(&self,agents:Value){self.write("list",json!({"result":{"agents":agents}}).to_string())}
-    pub fn process(&self,info:Value){self.write("process",json!({"result":{"process_info":info}}).to_string())}
-    pub fn fake(&self,kind:&str){
-        self.listing(json!([agent(kind,THREAD)]));
+impl Fixture {
+    pub fn listing(&self, agents: Value) {
+        self.write("list", json!({"result":{"agents":agents}}).to_string())
+    }
+    pub fn process(&self, info: Value) {
+        self.write(
+            "process",
+            json!({"result":{"process_info":info}}).to_string(),
+        )
+    }
+    pub fn fake(&self, kind: &str) {
+        self.listing(json!([agent(kind, THREAD)]));
         self.process(json!({"shell_pid":4,"foreground_process_group_id":4,"foreground_processes":[{"name":kind,"pid":4}]}));
-        self.write("screen","agent online");
+        self.write("screen", "agent online");
         self.write("explain",json!({"agent":kind,"manifest_source":"local","state":"idle","visible_blocker":false,"visible_working":false,"visible_idle":true}).to_string());
-        self.write("current",json!({"result":{"agent":agent(kind,THREAD)}}).to_string());
-        self.script("herdr",r#"
+        self.write(
+            "current",
+            json!({"result":{"agent":agent(kind,THREAD)}}).to_string(),
+        );
+        self.script(
+            "herdr",
+            r#"
 case "$3 $4" in
  "agent list") /bin/cat list;;
  "agent explain")
@@ -134,87 +245,182 @@ case "$3 $4" in
     if [ -e wait ]; then while [ -e wait ]; do /bin/sleep 0.02; done; fi
     echo '{"result":{}}';;
  *) exit 1;;
-esac"#);
+esac"#,
+        );
     }
-    pub fn codex(&self){self.script("codex",r#"printf '%s\n' "$@" >> calls"#)}
+    pub fn codex(&self) {
+        self.script("codex", r#"printf '%s\n' "$@" >> calls"#)
+    }
 }
 
-pub fn manual()->Value{json!({"machine":"studio","tool_prefix":"","agents":{"wiki":"t1"},"writable":["wiki"]})}
-pub fn auto()->Value{json!({"machine":"studio","tool_prefix":"","agents":{},"discovery":"read","session_send":["codex","claude"],"session_aliases":{"wiki":THREAD}})}
-pub fn task(agent:&str,msg:&str,id:&str)->Value{json!({"agent":agent,"message":msg,"request_id":id})}
-pub fn send(msg:&str,id:&str)->Value{task("wiki",msg,id)}
+pub fn manual() -> Value {
+    json!({"machine":"studio","tool_prefix":"","agents":{"wiki":"t1"},"writable":["wiki"]})
+}
+pub fn auto() -> Value {
+    json!({"machine":"studio","tool_prefix":"","agents":{},"discovery":"read","session_send":["codex","claude"],"session_aliases":{"wiki":THREAD}})
+}
+pub fn task(agent: &str, msg: &str, id: &str) -> Value {
+    json!({"agent":agent,"message":msg,"request_id":id})
+}
+pub fn send(msg: &str, id: &str) -> Value {
+    task("wiki", msg, id)
+}
 
 pub struct Isolated {
-    pub d:Fixture,
-    pub cfg:Value,
-    pub pane:String,
-    name:String,
-    server:Process,
+    pub d: Fixture,
+    pub cfg: Value,
+    pub pane: String,
+    name: String,
+    server: Process,
 }
-impl Isolated{
-    pub fn new(kind:&str,binary:&str)->Self{
-        let d=Fixture::new();
-        let name=format!("mcp-{}",d.dir().file_name().unwrap().to_string_lossy());
-        let real=which::which("herdr").unwrap();
-        std::os::unix::fs::symlink(&real,d.path("herdr")).unwrap();
-        d.write("real","");
-        d.write("echo.c",r#"#include <stdio.h>
+impl Isolated {
+    pub fn new(kind: &str, binary: &str) -> Self {
+        let d = Fixture::new();
+        let name = format!("mcp-{}", d.dir().file_name().unwrap().to_string_lossy());
+        let real = which::which("herdr").unwrap();
+        std::os::unix::fs::symlink(&real, d.path("herdr")).unwrap();
+        d.write("real", "");
+        d.write(
+            "echo.c",
+            r#"#include <stdio.h>
 int main(void) {
  char line[4096];int n=0;
  setbuf(stdout,NULL);puts("agent online");
  while(fgets(line,sizeof line,stdin))printf("reply %d: %s",++n,line);
-}"#);
-        assert!(Command::new("cc").current_dir(d.dir()).args(["echo.c","-o",binary]).status().unwrap().success());
-        let server=Process(Command::new("herdr").args(["--session",&name,"server"]).stderr(Stdio::null()).stdout(Stdio::null()).spawn().unwrap());
-        let mut s=Self{d,cfg:manual(),name,server,pane:String::new()};
-        for _ in 0..100{
-            if s.cmd().args(["agent","list"]).output().unwrap().status.success(){break}
+}"#,
+        );
+        assert!(
+            Command::new("cc")
+                .current_dir(d.dir())
+                .args(["echo.c", "-o", binary])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let server = Process(
+            Command::new("herdr")
+                .args(["--session", &name, "server"])
+                .stderr(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut s = Self {
+            d,
+            cfg: manual(),
+            name,
+            server,
+            pane: String::new(),
+        };
+        for _ in 0..100 {
+            if s.cmd()
+                .args(["agent", "list"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+            {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(30));
         }
-        let info=s.add("safe",kind,binary);
-        s.cfg["session"]=json!(s.name);
-        s.cfg["agents"]["wiki"]=info["terminal_id"].clone();
-        s.pane=info["pane_id"].as_str().unwrap().to_owned();
-        s.run(&["agent","start","hidden","--no-focus","--","/bin/zsh"]);
-        for _ in 0..50{
-            if s.run(&["agent","read","safe","--source","visible"]).contains("agent online"){return s}
+        let info = s.add("safe", kind, binary);
+        s.cfg["session"] = json!(s.name);
+        s.cfg["agents"]["wiki"] = info["terminal_id"].clone();
+        s.pane = info["pane_id"].as_str().unwrap().to_owned();
+        s.run(&["agent", "start", "hidden", "--no-focus", "--", "/bin/zsh"]);
+        for _ in 0..50 {
+            if s.run(&["agent", "read", "safe", "--source", "visible"])
+                .contains("agent online")
+            {
+                return s;
+            }
             std::thread::sleep(Duration::from_millis(30));
         }
         panic!("isolated Herdr did not start")
     }
-    fn cmd(&self)->Command{
-        let mut cmd=Command::new("herdr");cmd.args(["--session",&self.name]);cmd
+    fn cmd(&self) -> Command {
+        let mut cmd = Command::new("herdr");
+        cmd.args(["--session", &self.name]);
+        cmd
     }
-    pub fn run(&self,args:&[&str])->String{
-        let out=self.cmd().args(args).output().unwrap();
-        assert!(out.status.success(),"Herdr failed: {}",String::from_utf8_lossy(&out.stderr));
+    pub fn run(&self, args: &[&str]) -> String {
+        let out = self.cmd().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "Herdr failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap()
     }
-    pub fn add(&self,alias:&str,kind:&str,binary:&str)->Value{
-        let text=self.run(&["agent","start",alias,"--no-focus","--",self.d.path(binary).to_str().unwrap()]);
-        let info=serde_json::from_str::<Value>(&text).unwrap()["result"]["agent"].clone();
-        self.run(&["pane","report-agent",info["pane_id"].as_str().unwrap(),"--source","fixture","--agent",kind,"--state","idle"]);
+    pub fn add(&self, alias: &str, kind: &str, binary: &str) -> Value {
+        let text = self.run(&[
+            "agent",
+            "start",
+            alias,
+            "--no-focus",
+            "--",
+            self.d.path(binary).to_str().unwrap(),
+        ]);
+        let info = serde_json::from_str::<Value>(&text).unwrap()["result"]["agent"].clone();
+        self.run(&[
+            "pane",
+            "report-agent",
+            info["pane_id"].as_str().unwrap(),
+            "--source",
+            "fixture",
+            "--agent",
+            kind,
+            "--state",
+            "idle",
+        ]);
         info
     }
-    pub fn report(&self,id:&str){
-        let seq=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        self.run(&["pane","report-agent-session",&self.pane,"--source","herdr:codex","--agent","codex","--seq",&seq.to_string(),"--session-start-source","resume","--agent-session-id",id]);
+    pub fn report(&self, id: &str) {
+        let seq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        self.run(&[
+            "pane",
+            "report-agent-session",
+            &self.pane,
+            "--source",
+            "herdr:codex",
+            "--agent",
+            "codex",
+            "--seq",
+            &seq.to_string(),
+            "--session-start-source",
+            "resume",
+            "--agent-session-id",
+            id,
+        ]);
     }
 }
-impl Drop for Isolated{
-    fn drop(&mut self){
-        let _=self.cmd().args(["session","stop"]).output();
-        for _ in 0..50{
-            if self.server.0.try_wait().ok().flatten().is_some(){break}
+impl Drop for Isolated {
+    fn drop(&mut self) {
+        let _ = self.cmd().args(["session", "stop"]).output();
+        for _ in 0..50 {
+            if self.server.0.try_wait().ok().flatten().is_some() {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _=self.cmd().args(["session","delete"]).output();
+        let _ = self.cmd().args(["session", "delete"]).output();
     }
 }
-pub fn reply(api:&Api,tool:&str,text:&str){
-    for _ in 0..40{
-        let screen=api.ok(tool,json!({"agent":"wiki"}));
-        if screen["screen"].as_str().unwrap().replace('\n',"").contains(text){return}
+pub fn reply(api: &Api, tool: &str, text: &str) {
+    for _ in 0..40 {
+        let screen = api.ok(tool, json!({"agent":"wiki"}));
+        if screen["screen"]
+            .as_str()
+            .unwrap()
+            .replace('\n', "")
+            .contains(text)
+        {
+            return;
+        }
         std::thread::sleep(Duration::from_millis(30));
     }
     panic!("no matching reply")
