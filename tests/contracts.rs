@@ -446,10 +446,9 @@ fn receipt_is_not_completion_and_never_follows_a_replaced_agent() {
     let new = "01901234-5678-789a-abcd-000000000124";
     cfg["session_aliases"]["wiki"] = json!(new);
     d.listing(json!([agent("codex", new)]));
-    let stale = d.start(cfg).ok("result", json!({"request_id":"one"}));
-    assert_eq!(stale["execution"], "unknown");
-    assert!(stale.get("agent_state").is_none());
-    assert!(stale.get("agent").is_none());
+    let replaced = d.start(cfg);
+    replaced.denied("result", json!({"request_id":"one"}));
+    replaced.denied("result", json!({}));
 }
 
 #[path = "contracts/tracking.rs"]

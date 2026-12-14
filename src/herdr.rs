@@ -171,6 +171,12 @@ impl Config {
         }
         let list = self.query(&["agent", "list"]).await?;
         let agents: Vec<Agent> = serde_json::from_value(list["agents"].clone())?;
+        let mut counts = BTreeMap::new();
+        for agent in &agents {
+            if let Some(id) = agent.thread(self) {
+                *counts.entry(id.to_owned()).or_insert(0) += 1;
+            }
+        }
         let mut duplicates = HashSet::new();
         for a in agents {
             let mut manual = false;
@@ -184,6 +190,9 @@ impl Config {
                 continue;
             }
             let id = a.thread(self);
+            if id.is_some_and(|t| counts[t] > 1) {
+                continue;
+            }
             let alias = id
                 .and_then(|v| {
                     self.session_aliases

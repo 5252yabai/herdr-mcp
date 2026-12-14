@@ -85,7 +85,14 @@ impl Config {
             _ => Ok(false),
         }
     }
-    pub async fn send(&self, path: &Path, alias: &str, message: &str, id: &str) -> Result<Value> {
+    pub async fn send(
+        &self,
+        path: &Path,
+        remote: bool,
+        alias: &str,
+        message: &str,
+        id: &str,
+    ) -> Result<Value> {
         ensure!(
             !message.trim().is_empty()
                 && printable(message)
@@ -120,6 +127,19 @@ impl Config {
         db.execute("CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT)",[])?;
         db.execute_batch("BEGIN IMMEDIATE")?;
         if let Some(previous) = reserve(&db, id, &hash)? {
+            if db.table_exists(None, "links")? {
+                let channel: Option<bool> = db
+                    .query_row(
+                        "SELECT remote FROM links WHERE receipt=?",
+                        [previous["receipt"].as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                ensure!(
+                    channel.is_none_or(|value| value == remote),
+                    "Request belongs to another channel"
+                );
+            }
             db.execute_batch("COMMIT")?;
             return Ok(previous);
         }
@@ -130,7 +150,7 @@ impl Config {
         } else {
             None
         };
-        crate::result::track(&db, id, alias, &binding, client_id.as_deref())?;
+        crate::result::track(&db, id, alias, &binding, client_id.as_deref(), remote)?;
         db.execute_batch("COMMIT")?;
         let delivered = command.submit(self, message, client_id.as_deref()).await;
         let state = match delivered {

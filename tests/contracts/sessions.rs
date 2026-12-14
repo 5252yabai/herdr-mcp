@@ -138,6 +138,10 @@ fn claude_requires_live_matching_session_and_idle_prompt() {
         }
     }
     assert_eq!(api.ok("status", json!({}))["sendable"], json!(["wiki"]));
+    let mut a = agent("claude", THREAD);
+    a["agent_status"] = json!("done");
+    d.listing(json!([a]));
+    d.write("current", json!({"result":{"agent":a}}).to_string());
     assert_eq!(api.ok("send", send("계속", "one"))["delivery"], "submitted");
     assert_eq!(
         fs::read_to_string(d.path("calls")).unwrap(),
@@ -285,4 +289,37 @@ fn codex_resume_changes_destination_and_never_types_into_shell() {
     let log = fs::read_to_string(s.d.path("calls")).unwrap();
     assert_eq!(log.matches("queue\n").count(), 2);
     assert!(log.contains(THREAD) && log.contains("01901234-5678-789a-abcd-000000000124"));
+}
+
+#[test]
+fn a_manual_read_only_tab_blocks_automatic_delivery_to_its_duplicate() {
+    let d = Fixture::new();
+    d.fake("codex");
+    d.codex();
+    let a = agent("codex", THREAD);
+    let mut b = a.clone();
+    b["terminal_id"] = json!("t2");
+    b["pane_id"] = json!("p2");
+    d.listing(json!([a, b]));
+    let mut cfg = auto();
+    cfg["agents"] = json!({"manual":"t1"});
+    let api = d.start(cfg);
+    assert_eq!(api.ok("status", json!({}))["sendable"], json!([]));
+    api.ok("read", json!({"agent":"manual"}));
+    api.denied("send", send("wrong", "one"));
+    assert!(!d.path("calls").exists());
+}
+
+#[test]
+fn active_codex_accepts_queued_followups() {
+    let d = Fixture::new();
+    d.fake("codex");
+    d.codex();
+    let mut a = agent("codex", THREAD);
+    a["agent_status"] = json!("working");
+    d.listing(json!([a]));
+    assert_eq!(
+        d.start(auto()).ok("send", send("next", "one"))["delivery"],
+        "queued"
+    );
 }

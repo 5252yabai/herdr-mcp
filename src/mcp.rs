@@ -76,7 +76,7 @@ impl ServerHandler for Server {
         let result_tool = |name| {
             tool(
                 name,
-                "Look up a send request by request_id, or the latest on this machine if omitted. Only execution describes this request. Agent state and delivery do not imply completion.",
+                "Look up a send request by request_id, or the latest via this endpoint if omitted. Prefer the original request_id. Only execution describes this request. Agent state and delivery do not imply completion.",
                 &["request_id"],
             )
         };
@@ -129,11 +129,17 @@ impl ServerHandler for Server {
         let arg = |name: &str| args.get(name).and_then(|v| v.as_str()).unwrap_or("");
         let result = if let Some(threads) = &self.0.threads {
             match req.name.as_ref() {
-                "codex_result" => self.0.result(&self.1, args.get("request_id")).await,
+                "codex_result" => self.0.result(&self.1, self.2, args.get("request_id")).await,
                 "codex_threads" => Ok(json!({"threads":threads.keys().collect::<Vec<_>>()})),
                 "codex_queue" => {
                     self.0
-                        .send(&self.1, arg("agent"), arg("message"), arg("request_id"))
+                        .send(
+                            &self.1,
+                            self.2,
+                            arg("agent"),
+                            arg("message"),
+                            arg("request_id"),
+                        )
                         .await
                 }
                 _ => Err(anyhow::anyhow!("Unknown tool")),
@@ -151,10 +157,16 @@ impl ServerHandler for Server {
         } else if req.name == self.0.name("read") {
             self.0.read(arg("agent")).await
         } else if allowed && req.name == self.0.name("result") {
-            self.0.result(&self.1, args.get("request_id")).await
+            self.0.result(&self.1, self.2, args.get("request_id")).await
         } else if allowed && req.name == self.0.name("send") {
             self.0
-                .send(&self.1, arg("agent"), arg("message"), arg("request_id"))
+                .send(
+                    &self.1,
+                    self.2,
+                    arg("agent"),
+                    arg("message"),
+                    arg("request_id"),
+                )
                 .await
         } else {
             Err(anyhow::anyhow!("unavailable"))

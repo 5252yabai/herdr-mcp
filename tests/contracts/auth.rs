@@ -277,3 +277,28 @@ fn real_herdr_requires_write_scope_even_for_writable_agent() {
     api.bearer = Some(read["access_token"].as_str().unwrap().into());
     api.denied("result", json!({"request_id":"b"}));
 }
+
+#[test]
+fn oauth_and_direct_receipts_stay_separate_without_double_delivery() {
+    let d = Fixture::new();
+    d.fake("codex");
+    d.codex();
+    let local = d.start(auto());
+    let mut oauth = remote(&d);
+    let grant = tokens(&oauth, &grant(&d, &oauth, CLIENT, "read send"));
+    oauth.bearer = Some(grant["access_token"].as_str().unwrap().into());
+    oauth.ok("send", send("first", "remote"));
+    local.ok("send", send("second", "local"));
+    assert_eq!(oauth.ok("result", json!({}))["receipt"], "remote");
+    assert_eq!(local.ok("result", json!({}))["receipt"], "local");
+    oauth.denied("result", json!({"request_id":"local"}));
+    local.denied("result", json!({"request_id":"remote"}));
+    oauth.denied("send", send("second", "replay"));
+    assert_eq!(
+        fs::read_to_string(d.path("calls"))
+            .unwrap()
+            .matches("queue\n")
+            .count(),
+        2
+    );
+}
