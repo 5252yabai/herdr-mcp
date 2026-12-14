@@ -1,17 +1,43 @@
-use crate::{
-    codex::Queue,
-    config::{Config, printable, valid_request_id},
-    receipts::{self, Reservation},
-};
+mod codex;
+mod receipts;
+
+use super::Target;
+use crate::config::{Config, printable, valid_request_id};
 use anyhow::{Context, Result, ensure};
+use codex::Queue;
+use receipts::{Record, Reservation};
 use serde_json::Value;
+use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use tokio::sync::Mutex;
 
 static DELIVERY: Mutex<()> = Mutex::const_new(());
 
+fn fingerprint(kind: &str, id: &str) -> String {
+    format!("{:x}", Sha256::digest(format!("{kind}:{id}")))
+}
+impl Target {
+    fn binding(&self, cfg: &Config, alias: &str) -> String {
+        if let Some(thread) = self
+            .info
+            .thread(cfg)
+            .filter(|_| !cfg.agents.contains_key(alias))
+        {
+            return fingerprint(self.info.kind(), thread);
+        }
+        fingerprint(
+            self.info.kind(),
+            &format!(
+                "{}:{}:{}",
+                self.info.terminal_id, self.pid, self.info.agent_session
+            ),
+        )
+    }
+}
+
 impl Config {
-    pub async fn send(
+    pub(crate) async fn send(
         &self,
         path: &Path,
         remote: bool,
@@ -34,8 +60,17 @@ impl Config {
             Reservation::New(pending) => pending,
         };
         let (binding, command) = self.prepare(alias, &destination).await?;
-        let receipt = pending.commit(alias, &binding, command.client_id())?;
-        Ok(receipt.finish(command.submit(self, message).await))
+        let client_id = match &command {
+            Submission::Queue(queue) => queue.client_id.as_deref(),
+            _ => None,
+        };
+        let receipt = pending.commit(alias, &binding, client_id)?;
+        let delivery = match command {
+            Submission::Prompt(pane) => self.prompt(&pane, message).await.map(|()| "submitted"),
+            Submission::Pane(pane) => self.run_in_pane(&pane, message).await.map(|()| "submitted"),
+            Submission::Queue(queue) => queue.submit(message).await,
+        };
+        Ok(receipt.finish(delivery.ok()))
     }
 
     async fn destination(&self, alias: &str) -> Result<String> {
@@ -60,7 +95,7 @@ impl Config {
     async fn prepare(&self, alias: &str, destination: &str) -> Result<(String, Submission)> {
         if self.threads.is_some() {
             return Ok((
-                crate::result::fingerprint("codex", destination),
+                fingerprint("codex", destination),
                 Submission::Queue(Queue::prepare(destination)?),
             ));
         }
@@ -77,7 +112,7 @@ impl Config {
         if info.kind() == "codex" {
             return Ok((binding, Submission::Queue(Queue::prepare(thread)?)));
         }
-        let latest = self.herdr().agent(&info.pane_id).await?;
+        let latest = self.agent(&info.pane_id).await?;
         ensure!(
             latest.terminal_id == info.terminal_id
                 && latest.pane_id == info.pane_id
@@ -92,28 +127,57 @@ impl Config {
         );
         Ok((binding, Submission::Prompt(info.pane_id)))
     }
+
+    pub(crate) async fn result(
+        &self,
+        path: &Path,
+        remote: bool,
+        id: Option<&Value>,
+    ) -> Result<Value> {
+        let Record {
+            receipt,
+            delivery,
+            alias,
+            hash,
+            client_id,
+            outcome,
+        } = receipts::lookup(path, remote, id)?;
+        let mut result =
+            json!({"receipt":receipt,"delivery":delivery,"execution":"unknown","agent":alias});
+        let thread = if let Some(threads) = &self.threads {
+            Some(
+                threads
+                    .get(&alias)
+                    .filter(|t| fingerprint("codex", t) == hash)
+                    .context("Conversation changed")?
+                    .clone(),
+            )
+        } else {
+            let target = self.target(&alias).await?;
+            ensure!(
+                !self.agents.contains_key(&alias) || self.writable.contains(&alias),
+                "Sharing disabled"
+            );
+            ensure!(target.binding(self, &alias) == hash, "Conversation changed");
+            result["agent_state"] = json!(target.info.state());
+            target.info.thread(self).map(str::to_owned)
+        };
+        if let Some(state) = outcome {
+            result["execution"] = json!(state);
+        } else if let (Some(t), Some(id)) = (thread, client_id)
+            && let Some(state) = codex::execution(&t, &id).await
+        {
+            result["execution"] = json!(state);
+            if matches!(state, "completed" | "failed" | "interrupted") {
+                let _ = receipts::cache(path, &receipt, &id, state);
+            }
+        }
+        Ok(result)
+    }
 }
 
 enum Submission {
     Pane(String),
     Prompt(String),
     Queue(Queue),
-}
-
-impl Submission {
-    fn client_id(&self) -> Option<&str> {
-        match self {
-            Self::Queue(queue) => queue.client_id(),
-            Self::Pane(_) | Self::Prompt(_) => None,
-        }
-    }
-
-    async fn submit(self, cfg: &Config, message: &str) -> Result<&'static str> {
-        match self {
-            Self::Prompt(pane) => cfg.herdr().prompt(&pane, message).await?,
-            Self::Pane(pane) => cfg.herdr().run(&pane, message).await?,
-            Self::Queue(queue) => return queue.submit(message).await,
-        }
-        Ok("submitted")
-    }
 }

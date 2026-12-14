@@ -1,4 +1,7 @@
 mod cli;
+mod delivery;
+mod overview;
+
 use crate::config::{Config, Discovery, load, valid_thread};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -10,25 +13,25 @@ use std::{
 };
 
 #[derive(Deserialize, Clone)]
-pub struct Agent {
-    pub terminal_id: String,
-    pub pane_id: String,
-    pub tab_id: Option<String>,
-    pub cwd: Option<String>,
-    pub foreground_cwd: Option<String>,
+struct Agent {
+    terminal_id: String,
+    pane_id: String,
+    tab_id: Option<String>,
+    cwd: Option<String>,
+    foreground_cwd: Option<String>,
     agent: Option<String>,
     agent_status: Option<String>,
     #[serde(default)]
-    pub(crate) agent_session: Value,
+    agent_session: Value,
 }
 impl Agent {
-    pub fn kind(&self) -> &str {
+    fn kind(&self) -> &str {
         self.agent.as_deref().unwrap_or("")
     }
-    pub fn state(&self) -> &str {
+    fn state(&self) -> &str {
         self.agent_status.as_deref().unwrap_or("")
     }
-    pub fn thread(&self, cfg: &Config) -> Option<&str> {
+    fn thread(&self, cfg: &Config) -> Option<&str> {
         let s = &self.agent_session;
         let id = s["value"].as_str()?;
         (cfg.session_send.iter().any(|k| k == self.kind())
@@ -135,23 +138,23 @@ impl Foreground {
     }
 }
 
-pub struct Target {
-    pub info: Agent,
-    pub pid: u64,
-    pub dedicated: bool,
+struct Target {
+    info: Agent,
+    pid: u64,
+    dedicated: bool,
 }
 
 impl Config {
-    pub fn shared(&self, alias: &str) -> bool {
+    fn shared(&self, alias: &str) -> bool {
         self.agents.contains_key(alias) || self.discovery == Discovery::Read
     }
 
-    pub async fn available(&self) -> Result<BTreeMap<String, Agent>> {
+    async fn available(&self) -> Result<BTreeMap<String, Agent>> {
         let mut found = BTreeMap::new();
         if self.agents.is_empty() && self.discovery == Discovery::Off {
             return Ok(found);
         }
-        let agents = self.herdr().agents().await?;
+        let agents = self.list_agents().await?;
         let mut counts = BTreeMap::new();
         for agent in &agents {
             if let Some(id) = agent.thread(self) {
@@ -196,15 +199,15 @@ impl Config {
         }
         Ok(found)
     }
-    pub async fn checked(&self, info: Agent) -> Result<Option<Target>> {
-        let fg = self.herdr().foreground(&info.pane_id).await?;
+    async fn checked(&self, info: Agent) -> Result<Option<Target>> {
+        let fg = self.foreground(&info.pane_id).await?;
         let Some(p) = fg.candidate(&info, self) else {
             return Ok(None);
         };
         let Some(name) = p.label() else {
             return Ok(None);
         };
-        if !self.herdr().recognizes(name, info.kind()).await? {
+        if !self.recognizes(name, info.kind()).await? {
             return Ok(None);
         }
         Ok(Some(Target {
@@ -213,7 +216,7 @@ impl Config {
             dedicated: Some(p.pid) == fg.shell_pid,
         }))
     }
-    pub async fn status(&self, may_send: bool) -> Result<Value> {
+    pub(crate) async fn status(&self, may_send: bool) -> Result<Value> {
         let mut states = BTreeMap::new();
         let mut sendable = vec![];
         for (alias, info) in self.available().await? {
@@ -231,7 +234,7 @@ impl Config {
         Ok(result)
     }
 
-    pub async fn target(&self, alias: &str) -> Result<Target> {
+    async fn target(&self, alias: &str) -> Result<Target> {
         ensure!(self.shared(alias), "Not shared");
         let info = self
             .available()
@@ -240,7 +243,7 @@ impl Config {
             .context("Agent unavailable")?;
         self.checked(info).await?.context("Unverified agent")
     }
-    pub async fn ready(&self, alias: &str, target: &Target) -> Result<bool> {
+    async fn ready(&self, alias: &str, target: &Target) -> Result<bool> {
         if self.agents.contains_key(alias) {
             return self.dedicated_ready(alias, target).await;
         }
@@ -250,7 +253,7 @@ impl Config {
         }
         match (agent.kind(), agent.state()) {
             ("codex", "working" | "idle" | "done") => Ok(true),
-            ("claude", "idle" | "done") => self.herdr().confirmed_idle(&agent.pane_id).await,
+            ("claude", "idle" | "done") => self.confirmed_idle(&agent.pane_id).await,
             _ => Ok(false),
         }
     }
@@ -261,23 +264,20 @@ impl Config {
         }
         match agent.state() {
             "idle" => Ok(true),
-            "done" => self.herdr().confirmed_idle(&agent.pane_id).await,
+            "done" => self.confirmed_idle(&agent.pane_id).await,
             _ => Ok(false),
         }
     }
-    pub async fn read(&self, alias: &str) -> Result<Value> {
+    pub(crate) async fn read(&self, alias: &str) -> Result<Value> {
         let target = self.target(alias).await?;
-        let screen = self
-            .herdr()
-            .visible_tail(&target.info.pane_id, 2000)
-            .await?;
+        let screen = self.visible_tail(&target.info.pane_id, 2000).await?;
         let latest = self.target(alias).await?;
         ensure!(target.same_session(&latest), "Agent changed during read");
         Ok(json!({"agent":alias,"screen":screen}))
     }
 }
 impl Target {
-    pub fn same_session(&self, other: &Self) -> bool {
+    fn same_session(&self, other: &Self) -> bool {
         self.pid == other.pid
             && self.info.terminal_id == other.info.terminal_id
             && self.info.pane_id == other.info.pane_id

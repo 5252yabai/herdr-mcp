@@ -22,22 +22,22 @@ fn legacy_digest(destination: &str, message: &str) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(ascii)))
 }
 
-pub enum Reservation<'a> {
+pub(super) enum Reservation<'a> {
     Existing(Value),
     New(Pending<'a>),
 }
 
-pub struct Pending<'a> {
+pub(super) struct Pending<'a> {
     receipt: Receipt<'a>,
     remote: bool,
 }
 
-pub struct Receipt<'a> {
+pub(super) struct Receipt<'a> {
     db: Connection,
     id: &'a str,
 }
 
-pub fn reserve<'a>(
+pub(super) fn reserve<'a>(
     path: &Path,
     remote: bool,
     id: &'a str,
@@ -103,7 +103,7 @@ pub fn reserve<'a>(
 }
 
 impl<'a> Pending<'a> {
-    pub fn commit(
+    pub(super) fn commit(
         self,
         alias: &str,
         binding: &str,
@@ -126,35 +126,31 @@ impl<'a> Pending<'a> {
 }
 
 impl Receipt<'_> {
-    pub fn finish(self, delivered: Result<&str>) -> Value {
-        let state = match delivered {
-            Ok(state)
-                if self
-                    .db
+    pub(super) fn finish(self, delivered: Option<&str>) -> Value {
+        let state = delivered
+            .filter(|state| {
+                self.db
                     .execute(
                         "UPDATE requests SET delivery=? WHERE receipt=?",
                         params![state, self.id],
                     )
-                    .is_ok() =>
-            {
-                state
-            }
-            _ => "uncertain",
-        };
+                    .is_ok()
+            })
+            .unwrap_or("uncertain");
         json!({"receipt":self.id,"delivery":state})
     }
 }
 
-pub struct Record {
-    pub receipt: String,
-    pub delivery: String,
-    pub alias: String,
-    pub hash: String,
-    pub client_id: Option<String>,
-    pub outcome: Option<String>,
+pub(super) struct Record {
+    pub(super) receipt: String,
+    pub(super) delivery: String,
+    pub(super) alias: String,
+    pub(super) hash: String,
+    pub(super) client_id: Option<String>,
+    pub(super) outcome: Option<String>,
 }
 
-pub fn lookup(path: &Path, remote: bool, id: Option<&Value>) -> Result<Record> {
+pub(super) fn lookup(path: &Path, remote: bool, id: Option<&Value>) -> Result<Record> {
     let key = match id {
         None => None,
         Some(Value::String(id)) if valid_request_id(id) => Some(id),
@@ -180,7 +176,7 @@ pub fn lookup(path: &Path, remote: bool, id: Option<&Value>) -> Result<Record> {
     )?)
 }
 
-pub fn cache(path: &Path, receipt: &str, id: &str, state: &str) -> rusqlite::Result<usize> {
+pub(super) fn cache(path: &Path, receipt: &str, id: &str, state: &str) -> rusqlite::Result<usize> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute(
         "UPDATE links SET outcome=? WHERE receipt=? AND client_id=? AND outcome IS NULL",

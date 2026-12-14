@@ -6,22 +6,10 @@ use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::{process::Command, time::timeout};
 
-pub struct Client<'a> {
-    session: &'a str,
-}
-
 impl Config {
-    pub fn herdr(&self) -> Client<'_> {
-        Client {
-            session: &self.session,
-        }
-    }
-}
-
-impl Client<'_> {
     async fn output(&self, args: &[&str]) -> Result<String> {
         let mut cmd = Command::new("herdr");
-        cmd.args(["--session", self.session])
+        cmd.args(["--session", &self.session])
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -45,11 +33,11 @@ impl Client<'_> {
         Ok(serde_json::from_value(field.take())?)
     }
 
-    pub(super) async fn agents(&self) -> Result<Vec<Agent>> {
+    pub(super) async fn list_agents(&self) -> Result<Vec<Agent>> {
         self.field(&["agent", "list"], "agents").await
     }
 
-    pub async fn agent(&self, pane: &str) -> Result<Agent> {
+    pub(super) async fn agent(&self, pane: &str) -> Result<Agent> {
         self.field(&["agent", "get", pane], "agent").await
     }
 
@@ -87,7 +75,7 @@ impl Client<'_> {
             && state["visible_working"] == false)
     }
 
-    pub async fn tab_title(&self, id: &str) -> Result<Option<String>> {
+    pub(super) async fn tab_title(&self, id: &str) -> Result<Option<String>> {
         let data = self.query(&["tab", "get", id]).await?;
         let tab = &data["tab"];
         let label = tab["label"].as_str().unwrap_or_default().trim();
@@ -97,7 +85,7 @@ impl Client<'_> {
         )
     }
 
-    pub async fn visible_tail(&self, pane: &str, limit: usize) -> Result<String> {
+    pub(super) async fn visible_tail(&self, pane: &str, limit: usize) -> Result<String> {
         let screen = self
             .output(&["pane", "read", pane, "--source", "visible"])
             .await?;
@@ -110,12 +98,12 @@ impl Client<'_> {
         Ok(text[start..].to_owned())
     }
 
-    pub async fn prompt(&self, pane: &str, message: &str) -> Result<()> {
+    pub(super) async fn prompt(&self, pane: &str, message: &str) -> Result<()> {
         self.query(&["agent", "prompt", pane, message]).await?;
         Ok(())
     }
 
-    pub async fn run(&self, pane: &str, message: &str) -> Result<()> {
+    pub(super) async fn run_in_pane(&self, pane: &str, message: &str) -> Result<()> {
         self.output(&["pane", "run", pane, message]).await?;
         Ok(())
     }

@@ -135,7 +135,7 @@ impl Client {
     }
 }
 
-pub async fn execution(thread: &str, id: &str) -> Option<&'static str> {
+pub(super) async fn execution(thread: &str, id: &str) -> Option<&'static str> {
     let mut client = Client::connect().await?;
     timeout(Duration::from_secs(4), client.find(thread, id))
         .await
@@ -143,14 +143,14 @@ pub async fn execution(thread: &str, id: &str) -> Option<&'static str> {
         .ok()
 }
 
-pub struct Queue {
+pub(super) struct Queue {
     exe: PathBuf,
     thread: String,
-    client_id: Option<String>,
+    pub(super) client_id: Option<String>,
 }
 
 impl Queue {
-    pub fn prepare(thread: &str) -> Result<Self> {
+    pub(super) fn prepare(thread: &str) -> Result<Self> {
         Ok(Self {
             exe: which::which("codex")?,
             thread: thread.to_owned(),
@@ -158,12 +158,8 @@ impl Queue {
         })
     }
 
-    pub fn client_id(&self) -> Option<&str> {
-        self.client_id.as_deref()
-    }
-
-    pub async fn submit(self, message: &str) -> Result<&'static str> {
-        if let Some(id) = self.client_id()
+    pub(super) async fn submit(self, message: &str) -> Result<&'static str> {
+        if let Some(id) = self.client_id.as_deref()
             && let Some(client) = Client::connect().await
             && client.queue(&self.thread, id, message).await?
         {

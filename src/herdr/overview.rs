@@ -1,7 +1,5 @@
-use crate::{
-    config::{Config, printable},
-    herdr::{Agent, Target},
-};
+use super::{Agent, Target};
+use crate::config::{Config, printable};
 use anyhow::Result;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -34,16 +32,12 @@ impl Config {
         let title = if self.shared(&alias)
             && let Some(id) = &target.info.tab_id
         {
-            self.herdr().tab_title(id).await
+            self.tab_title(id).await
         } else {
             Ok(None)
         };
         let preview = if include_preview {
-            Some(
-                self.herdr()
-                    .visible_tail(&target.info.pane_id, PREVIEW_LIMIT)
-                    .await,
-            )
+            Some(self.visible_tail(&target.info.pane_id, PREVIEW_LIMIT).await)
         } else {
             None
         };
@@ -99,7 +93,7 @@ impl Config {
         Ok(Some((alias, row)))
     }
 
-    pub async fn overview(&self, may_send: bool, project: Option<&str>) -> Result<Value> {
+    pub(crate) async fn overview(&self, may_send: bool, project: Option<&str>) -> Result<Value> {
         let mut available = self.available().await?;
         if let Some(filter) = project {
             available.retain(|alias, info| self.shared(alias) && info.project() == Some(filter));
