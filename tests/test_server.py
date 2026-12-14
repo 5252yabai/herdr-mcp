@@ -6,18 +6,15 @@ import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
+from harness import BIN, server
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-
-from harness import BIN, server
 
 
 @pytest.fixture
@@ -116,9 +113,8 @@ def test_새_설치에서_호스트명_또는_별칭으로_상태를_조회한�
     ],
 )
 def test_잘못된_머신_별칭이나_도구_접두사를_거부한다(config, invalid):
-    with pytest.raises(ValueError):
-        with server((config | invalid)):
-            pytest.fail("Invalid configuration accepted")
+    with pytest.raises(ValueError), server(config | invalid):
+        pytest.fail("Invalid configuration accepted")
 
 
 def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회한다(config):
@@ -147,9 +143,8 @@ def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회�
 
 @pytest.mark.parametrize("token", ["", "changeme", "a" * 43 + "{anything:path}"])
 def test_안전하지_않은_비밀키로는_시작할_수_없다(config, token):
-    with pytest.raises(ValueError):
-        with server(dict(config, token=token)):
-            pytest.fail("Invalid configuration accepted")
+    with pytest.raises(ValueError), server(dict(config, token=token)):
+        pytest.fail("Invalid configuration accepted")
 
 
 @pytest.fixture
@@ -622,9 +617,8 @@ def test_자동_검색은_셸로_돌아간_세션을_에이전트로_잘못_표�
 
 
 def test_잘못된_자동_검색_설정은_서버_시작_전에_거절한다(config):
-    with pytest.raises(ValueError):
-        with server(dict(config, discovery="true")):
-            pytest.fail("Invalid configuration accepted")
+    with pytest.raises(ValueError), server(dict(config, discovery="true")):
+        pytest.fail("Invalid configuration accepted")
 
 
 def simulate_herdr(tmp_path, monkeypatch, actions):
@@ -1223,7 +1217,7 @@ def test_로컬_Claude는_프로세스와_대화가_일치할_때만_Herdr에_�
 )
 def test_외부_Claude와_잘못된_자동_전송_설정을_거부한다(config, override):
     with pytest.raises(ValueError):
-        with server((config | {"discovery": "read"} | override)):
+        with server(config | {"discovery": "read"} | override):
             pytest.fail("Invalid configuration accepted")
 
 

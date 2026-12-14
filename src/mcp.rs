@@ -12,15 +12,21 @@ use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone)]
-struct Server(Arc<Config>, PathBuf);
+struct Server(Arc<Config>, PathBuf, bool);
 
-pub fn router(cfg: Arc<Config>, receipts: PathBuf, path: &str, hosts: Vec<String>) -> Router {
+pub fn router(
+    cfg: Arc<Config>,
+    receipts: PathBuf,
+    path: &str,
+    hosts: Vec<String>,
+    remote: bool,
+) -> Router {
     let options = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_allowed_hosts(hosts);
     let service = StreamableHttpService::new(
-        move || Ok(Server(cfg.clone(), receipts.clone())),
+        move || Ok(Server(cfg.clone(), receipts.clone(), remote)),
         Arc::new(LocalSessionManager::default()),
         options,
     );
@@ -84,8 +90,14 @@ impl ServerHandler for Server {
     async fn call_tool(
         &self,
         req: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let allowed = !self.2
+            || ctx
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .and_then(|p| p.extensions.get::<crate::oauth::Permission>())
+                .is_some_and(|v| v.0);
         let args = req.arguments.unwrap_or_default();
         let arg = |name: &str| args.get(name).and_then(|v| v.as_str()).unwrap_or("");
         let result = if let Some(threads) = &self.0.threads {
@@ -99,10 +111,10 @@ impl ServerHandler for Server {
                 _ => Err(anyhow::anyhow!("Unknown tool")),
             }
         } else if req.name == self.0.name("status") {
-            self.0.status(true).await
+            self.0.status(allowed).await
         } else if req.name == self.0.name("read") {
             self.0.read(arg("agent")).await
-        } else if req.name == self.0.name("send") {
+        } else if allowed && req.name == self.0.name("send") {
             self.0
                 .send(&self.1, arg("agent"), arg("message"), arg("request_id"))
                 .await

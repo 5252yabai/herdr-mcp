@@ -1,9 +1,11 @@
 mod delivery;
+mod grants;
 mod herdr;
 mod mcp;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 mod config;
+mod oauth;
 use config::*;
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -23,6 +25,10 @@ enum Action {
         prefix: String,
     },
     Rotate,
+    Remote {
+        #[command(subcommand)]
+        action: Remote,
+    },
     Queue {
         #[command(subcommand)]
         action: Service,
@@ -33,6 +39,19 @@ enum Action {
 
 #[derive(Subcommand)]
 enum Service {
+    Serve {
+        #[arg(long)]
+        port: Option<u16>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Remote {
+    Pair {
+        #[arg(long)]
+        send: bool,
+    },
+    Revoke,
     Serve {
         #[arg(long)]
         port: Option<u16>,
@@ -50,6 +69,20 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| std::env::home_dir().unwrap().join(".config/herdr-mcp"));
     let (queue, service) = match cli.action {
         Action::Init { machine, prefix } => return init(&root, machine, prefix),
+        Action::Remote { action } => match action {
+            Remote::Pair { send } => {
+                println!("{}", grants::pair(&root, send)?);
+                return Ok(());
+            }
+            Remote::Revoke => return grants::revoke(&root),
+            Remote::Serve { port } => {
+                return serve(
+                    oauth::router(&root, load(&root.join("config.json"))?)?,
+                    port.unwrap_or(8042),
+                )
+                .await;
+            }
+        },
         Action::Rotate => return rotate(&root.join("secret")),
         Action::Queue { action } => (true, action),
         Action::Local(action) => (false, action),
@@ -92,9 +125,12 @@ async fn main() -> Result<()> {
         root.join(db),
         &format!("/{token}/mcp"),
         hosts,
+        false,
     );
-    let listener =
-        tokio::net::TcpListener::bind(("127.0.0.1", port.unwrap_or(default_port))).await?;
+    serve(app, port.unwrap_or(default_port)).await
+}
+async fn serve(app: axum::Router, port: u16) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("{}", listener.local_addr()?.port());
     axum::serve(listener, app).await?;
     Ok(())

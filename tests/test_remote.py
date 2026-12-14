@@ -4,15 +4,12 @@ import hashlib
 import secrets
 import time
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from harness import run, server
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-
-import oauth
-import remote
 
 HOST = "work.example.org"
 BASE = f"https://{HOST}"
@@ -23,27 +20,17 @@ CALLBACK = "https://client.example.org/callback/"
 
 @asynccontextmanager
 async def service(path, **overrides):
-    app = remote.application(
-        path,
-        HOST,
-        CLIENT,
-        CALLBACK,
-        {
-            "machine": "work",
-            "tool_prefix": "work",
-            "discovery": "read",
-            "session_send": ["codex", "claude"],
-            "agents": {},
-        }
-        | overrides,
-    )
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=BASE
-        ) as http,
-    ):
-        yield http
+    config = {
+        "machine": "work",
+        "tool_prefix": "work",
+        "discovery": "read",
+        "session_send": ["codex", "claude"],
+        "agents": {},
+    } | overrides
+    settings = {"host": HOST, "client_id": CLIENT, "callback": CALLBACK}
+    with server(config, path, settings) as transport:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE) as http:
+            yield http
 
 
 def test_원격_도구는_인증을_요구하고_공개된_주소로만_인증한다(tmp_path):
@@ -98,11 +85,11 @@ async def grant(http, path, scope="read", client=CLIENT):
         await http.post(url, data={"key": "bad"}, headers=headers)
     ).status_code == 403
     if "send" in scope:
-        reader = oauth.pair(path)
+        reader = run(path, "remote", "pair")
         assert (
             await http.post(url, data={"key": reader}, headers=headers)
         ).status_code == 403
-    key = oauth.pair(path, send="send" in scope)
+    key = run(path, "remote", "pair", *(["--send"] if "send" in scope else []))
     assert (
         await http.post(url, data={"key": key}, headers={"Origin": "https://evil.test"})
     ).status_code == 403
@@ -173,7 +160,7 @@ def test_등록된_콜백만_허용하고_갱신과_폐기_후_이전_토큰은_
             rotated = (await http.post("/token", data=refresh)).json()
             assert rotated["scope"] == "read send"
             assert (await http.post("/token", data=refresh)).status_code == 400
-            oauth.revoke(tmp_path)
+            run(tmp_path, "remote", "revoke")
             assert (
                 await http.post(
                     "/token",
@@ -275,7 +262,9 @@ def test_다시_승인하면_이전_토큰과_교환_전_코드_모두_무효화
 def test_갱신해도_최초_30일을_넘기지_않는다(tmp_path, monkeypatch):
 
     now = int(time.time())
-    monkeypatch.setattr(oauth, "time", SimpleNamespace(time=lambda: now))
+    clock = tmp_path / "clock"
+    monkeypatch.setenv("HERDR_TEST_CLOCK", str(clock))
+    clock.write_text(str(now))
 
     async def check():
         nonlocal now
@@ -284,6 +273,7 @@ def test_갱신해도_최초_30일을_넘기지_않는다(tmp_path, monkeypatch)
             tokens = (await http.post("/token", data=data)).json()
             assert tokens["expires_in"] == 900
             now += 900
+            clock.write_text(str(now))
             assert (
                 await http.post(
                     "/mcp",
@@ -291,6 +281,7 @@ def test_갱신해도_최초_30일을_넘기지_않는다(tmp_path, monkeypatch)
                 )
             ).status_code == 401
             now += 30 * 86400 - 901
+            clock.write_text(str(now))
             refresh = {
                 "grant_type": "refresh_token",
                 "refresh_token": tokens["refresh_token"],
@@ -300,6 +291,7 @@ def test_갱신해도_최초_30일을_넘기지_않는다(tmp_path, monkeypatch)
             last = (await http.post("/token", data=refresh)).json()
             assert last["expires_in"] == 1
             now += 1
+            clock.write_text(str(now))
             assert (
                 await http.post(
                     "/token", data=refresh | {"refresh_token": last["refresh_token"]}
