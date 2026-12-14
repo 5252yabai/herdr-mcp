@@ -46,7 +46,7 @@ impl Settings {
                     && u.password().is_none()
                     && u.fragment().is_none()
                     && u.query().is_none()
-                    && s == u.as_str(),
+                    && (s == u.as_str() || format!("{s}/") == u.as_str()),
                 "Invalid client URL"
             );
         }
@@ -110,7 +110,12 @@ async fn host(State(auth): State<Auth>, req: Request, next: Next) -> Response {
     {
         return Status::BAD_REQUEST.into_response();
     }
+    let discovery = req.uri().path().starts_with("/.well-known/");
     let mut res = next.run(req).await;
+    if discovery {
+        res.headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+    }
     res.headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     res
@@ -367,7 +372,7 @@ async fn token(State(a): State<Auth>, Form(p): Form<Exchange>) -> Response {
 #[derive(Deserialize)]
 struct Registration {
     redirect_uris: Vec<String>,
-    grant_types: Vec<String>,
+    grant_types: Option<Vec<String>>,
     response_types: Option<Vec<String>>,
     token_endpoint_auth_method: String,
     scope: Option<String>,
@@ -381,8 +386,9 @@ async fn register(State(a): State<Auth>, Json(p): Json<Registration>) -> Respons
         ensure!(
             p.token_endpoint_auth_method == "none"
                 && p.response_types.is_none_or(|v| v == ["code"])
-                && p.grant_types.iter().any(|s| s == "authorization_code")
-                && p.grant_types.iter().any(|s| s == "refresh_token"),
+                && p.grant_types
+                    .is_none_or(|v| v.iter().any(|s| s == "authorization_code")
+                        && v.iter().any(|s| s == "refresh_token")),
             "Invalid client"
         );
         limit(db, "client", 256)?;

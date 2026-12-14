@@ -130,6 +130,11 @@ def test_허용한_호스트와_올바른_비밀_경로로만_도구를_조회�
                         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                     )
 
+                http.headers["Origin"] = "https://evil.example.org"
+                assert (
+                    await probe("home.example.org", config["token"])
+                ).status_code >= 400
+                del http.headers["Origin"]
                 assert (await probe("home.example.org", "wrong")).status_code == 404
                 assert (
                     await probe("evil.example.org", config["token"])
@@ -961,6 +966,7 @@ printf '%s\\n' "$@" >> {shlex.quote(str(record))}
             assert "codex_queue" not in {
                 t.name for t in (await external.list_tools()).tools
             }
+        monkeypatch.setenv("PATH", str(tmp_path))
         async with connect(local) as client:
             assert (await client.call_tool("codex_threads")).structuredContent == {
                 "threads": ["wiki"]
@@ -969,7 +975,9 @@ printf '%s\\n' "$@" >> {shlex.quote(str(record))}
             assert (
                 await client.call_tool("codex_queue", dict(task, agent=thread))
             ).isError
-            for _ in range(2):
+            for attempt in range(2):
+                if attempt:
+                    cli.unlink()
                 response = await client.call_tool("codex_queue", task)
                 assert response.structuredContent == {
                     "receipt": "job-1",
@@ -1415,5 +1423,45 @@ def test_Volta와_Node가_시작한_Codex는_하나의_대화만_식별한다(
             assert (await client.call_tool("status")).structuredContent[
                 "sendable"
             ] == []
+
+    asyncio.run(check())
+
+
+def test_Python에서_이미_예약한_한글_메시지는_다시_입력하지_않는다(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    receipts = tmp_path / "local-queue.sqlite"
+    with closing(sqlite3.connect(receipts)) as db, db:
+        db.execute(
+            "CREATE TABLE requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT)"
+        )
+        db.execute(
+            "INSERT INTO requests VALUES (?,?,?,?,?)",
+            (
+                "one",
+                "one",
+                "04e156c03a5a834564794900728f818fcd519f4f26f0add11227e74d5e41684b",
+                time.time(),
+                "queued",
+            ),
+        )
+    local = {
+        "machine": "local-codex",
+        "token": secrets.token_urlsafe(32),
+        "threads": {"wiki": "01901234-5678-789a-abcd-000000000123"},
+        "receipts": receipts,
+    }
+
+    async def check():
+        async with connect(local) as client:
+            result = await client.call_tool(
+                "codex_queue",
+                {"agent": "wiki", "message": "후속 작업 확인 😀", "request_id": "two"},
+            )
+            assert result.structuredContent == {"receipt": "one", "delivery": "queued"}
 
     asyncio.run(check())

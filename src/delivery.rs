@@ -3,7 +3,7 @@ use crate::{
     herdr::Target,
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, path::Path};
@@ -28,9 +28,7 @@ fn legacy_digest(destination: &str, message: &str) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(ascii)))
 }
 
-fn reserve(db: &mut Connection, id: &str, digest: &str) -> Result<Option<Value>> {
-    db.execute("CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT)",[])?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+fn reserve(tx: &Connection, id: &str, digest: &str) -> Result<Option<Value>> {
     let now = now();
     let previous=tx.query_row("SELECT receipt,digest,delivery,created FROM requests WHERE id=?1 OR (digest=?2 AND created>?3) ORDER BY id=?1 DESC LIMIT 1",params![id,digest,now-300.],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,f64>(3)?))).optional()?;
     let receipt = if let Some((key, hash, state, created)) = previous {
@@ -47,7 +45,7 @@ fn reserve(db: &mut Connection, id: &str, digest: &str) -> Result<Option<Value>>
         )?;
         None
     };
-    tx.commit()?;
+
     Ok(receipt)
 }
 
@@ -100,12 +98,34 @@ impl Config {
             "Invalid request ID"
         );
         let _lock = DELIVERY.lock().await;
-        let (destination, command) = self.prepare(alias).await?;
+        let destination = if let Some(threads) = &self.threads {
+            threads.get(alias).context("Unknown conversation")?.clone()
+        } else if let Some(terminal) = self.agents.get(alias) {
+            ensure!(self.writable.iter().any(|k| k == alias), "Not writable");
+            terminal.clone()
+        } else {
+            let agent = self
+                .available()
+                .await?
+                .remove(alias)
+                .context("Missing agent")?;
+            agent
+                .thread(self)
+                .context("Unverified conversation")?
+                .to_string()
+        };
         let hash = legacy_digest(&destination, message)?;
-        let mut db = Connection::open(path)?;
-        if let Some(previous) = reserve(&mut db, id, &hash)? {
+        let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_millis(500))?;
+        db.execute("CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT)",[])?;
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        if let Some(previous) = reserve(&db, id, &hash)? {
+            db.execute_batch("COMMIT")?;
             return Ok(previous);
         }
+        let (latest, command) = self.prepare(alias).await?;
+        ensure!(destination == latest, "Conversation changed");
+        db.execute_batch("COMMIT")?;
         let delivered = command.submit(self, message).await;
         let state = match delivered {
             Ok(state)

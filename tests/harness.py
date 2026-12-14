@@ -1,5 +1,6 @@
 import json
 import os
+import select
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
@@ -59,9 +60,13 @@ def server(config, path=None, remote=None):
             [*args, "serve", "--port", "0"], stdout=subprocess.PIPE, text=True
         ) as proc:
             try:
+                if not select.select([proc.stdout], [], [], 10)[0]:
+                    raise TimeoutError("MCP server did not report its port")
                 line = proc.stdout.readline()
                 if not line:
-                    raise ValueError("server did not start")
+                    if proc.wait(timeout=3) != 1:
+                        raise RuntimeError(f"unexpected server exit {proc.returncode}")
+                    raise ValueError("configuration rejected")
                 yield LocalTransport(int(line.strip()))
             finally:
                 proc.terminate()

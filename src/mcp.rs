@@ -22,6 +22,7 @@ pub fn router(
     remote: bool,
 ) -> Router {
     let options = StreamableHttpServerConfig::default()
+        .enforce_origin_validation()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_allowed_hosts(hosts);

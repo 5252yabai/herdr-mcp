@@ -44,6 +44,7 @@ def test_원격_도구는_인증을_요구하고_공개된_주소로만_인증�
                     in result.headers["www-authenticate"]
                 )
             metadata = await http.get("/.well-known/oauth-protected-resource/mcp")
+            assert metadata.headers.get("access-control-allow-origin") == "*"
             assert metadata.json()["resource"] == RESOURCE
             assert metadata.json()["scopes_supported"] == ["read", "send"]
             assert (
@@ -137,7 +138,6 @@ def test_등록된_콜백만_허용하고_갱신과_폐기_후_이전_토큰은_
             assert "none" in meta["token_endpoint_auth_methods_supported"]
             body = {
                 "redirect_uris": [CALLBACK],
-                "grant_types": ["authorization_code", "refresh_token"],
                 "token_endpoint_auth_method": "none",
             }
             assert (
@@ -297,5 +297,67 @@ def test_갱신해도_최초_30일을_넘기지_않는다(tmp_path, monkeypatch)
                     "/token", data=refresh | {"refresh_token": last["refresh_token"]}
                 )
             ).status_code == 400
+
+    asyncio.run(check())
+
+
+def test_Python_서버에서_승인한_클라이언트가_재승인_없이_갱신한다(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    client = secrets.token_urlsafe(32)
+    refresh = secrets.token_urlsafe(32)
+    expires = int(time.time()) + 86400
+    with closing(sqlite3.connect(tmp_path / "oauth.sqlite")) as db, db:
+        db.execute(
+            "CREATE TABLE grants(kind TEXT, digest TEXT PRIMARY KEY, expires REAL, data TEXT)"
+        )
+        for kind, key, data in [
+            ("client", client, {"scope": "read send"}),
+            (
+                "refresh",
+                refresh,
+                {
+                    "client_id": client,
+                    "scopes": ["read", "send"],
+                    "resource": RESOURCE,
+                    "expires_at": expires,
+                },
+            ),
+        ]:
+            db.execute(
+                "INSERT INTO grants VALUES (?,?,?,?)",
+                (
+                    kind,
+                    hashlib.sha256(key.encode()).hexdigest(),
+                    expires,
+                    json.dumps(data),
+                ),
+            )
+
+    async def check():
+        async with service(tmp_path) as http:
+            result = await http.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": client,
+                    "resource": RESOURCE,
+                    "refresh_token": refresh,
+                },
+            )
+            assert result.json()["scope"] == "read send"
+            http.headers["Authorization"] = "Bearer " + result.json()["access_token"]
+            async with (
+                streamable_http_client(RESOURCE, http_client=http) as (r, w, _),
+                ClientSession(r, w) as session,
+            ):
+                await session.initialize()
+                assert {t.name for t in (await session.list_tools()).tools} == {
+                    "work_status",
+                    "work_read",
+                    "work_send",
+                }
 
     asyncio.run(check())

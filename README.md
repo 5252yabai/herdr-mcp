@@ -24,6 +24,8 @@ cargo install --locked --path . --root "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+새 터미널에서도 명령을 쓰려면 `~/.local/bin`을 셸의 `PATH`에 추가한다.
+
 <details>
 <summary><strong>기존 Python 설치에서 전환</strong></summary>
 
