@@ -67,10 +67,6 @@ pub struct Permission(pub bool);
 
 pub fn router(root: &Path, cfg: Config) -> Result<Router> {
     cfg.validate()?;
-    ensure!(
-        cfg.public_host.is_none(),
-        "Keep the secret endpoint private"
-    );
     let settings: Settings = config::load(&root.join("remote.json"))?;
     settings.validate()?;
     let issuer = format!("https://{}", settings.host);

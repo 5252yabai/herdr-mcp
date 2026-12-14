@@ -78,11 +78,36 @@ fn init_supports_hostname_alias_and_optional_prefix() {
         assert!(!init().status.success());
         assert_eq!(fs::read(root.join("secret")).unwrap(), key);
         dir.write("secret", key);
-        let api = dir
-            .start(serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap());
+        let cfg: Value =
+            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+        assert!(cfg.get("public_host").is_none());
+        let api = dir.start(cfg);
         assert_eq!(
             api.ok(tool, json!({})),
             json!({"machine":machine,"agents":{}})
+        );
+    }
+}
+
+#[test]
+fn legacy_public_host_cannot_enable_a_secret_endpoint() {
+    let d = Fixture::new();
+    let mut cfg = config(json!({"public_host":"home.example.org"}));
+    d.write("config.json", cfg.to_string());
+    let output = d.command().arg("url").output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("public_host"));
+    rejected(&d);
+
+    cfg["public_host"] = Value::Null;
+    d.write("config.json", cfg.to_string());
+    for args in [vec!["url"], vec!["url", "--local"]] {
+        let url = d.command().args(args).output().unwrap();
+        assert!(url.status.success());
+        assert_eq!(
+            String::from_utf8(url.stdout).unwrap().trim(),
+            format!("http://127.0.0.1:8040/{KEY}/mcp")
         );
     }
 }
@@ -96,7 +121,6 @@ fn invalid_configuration_is_rejected_before_listening() {
         json!({"tool_prefix":"a b"}),
         json!({"tool_prefix":"a".repeat(58)}),
         json!({"discovery":"true"}),
-        json!({"session_send":["claude"],"public_host":"public.example.org"}),
         json!({"session_send":["codex"],"discovery":"status"}),
         json!({"session_send":"codex"}),
         json!({"session_send":["shell"]}),
@@ -144,13 +168,10 @@ fn rejected(d: &Fixture) {
 fn secret_endpoint_checks_host_origin_path_and_queue_isolation() {
     let d = Fixture::new();
     for mut api in [
-        d.start(config(json!({"public_host":"home.example.org"}))),
+        d.start(config(json!({"public_host":null}))),
         d.launch(json!({}), "queue"),
     ] {
         let queue = api.tools().iter().any(|k| k == "codex_queue");
-        if !queue {
-            api.host = "home.example.org".into();
-        }
         let path = if queue {
             format!("/{KEY}/mcp")
         } else {
@@ -178,7 +199,7 @@ fn secret_endpoint_checks_host_origin_path_and_queue_isolation() {
                 .status(),
             200
         );
-        api.host = "evil.example.org".into();
+        api.host = HOST.into();
         assert!(
             api.request(&api.path, "tools/list", json!({}))
                 .send()

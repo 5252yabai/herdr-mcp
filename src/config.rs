@@ -23,8 +23,6 @@ pub struct Config {
     pub threads: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "prefix")]
     pub tool_prefix: Option<String>,
-    #[serde(default)]
-    pub public_host: Option<String>,
     #[serde(default = "default_session")]
     pub session: String,
     #[serde(default)]
@@ -72,6 +70,21 @@ pub fn safe_id(s: &str) -> bool {
 }
 
 impl Config {
+    pub fn load(root: &Path) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct StoredConfig {
+            public_host: Option<serde::de::IgnoredAny>,
+            #[serde(flatten)]
+            config: Config,
+        }
+        let stored: StoredConfig = load(&root.join("config.json"))?;
+        ensure!(
+            stored.public_host.is_none(),
+            "Stop forwarding the local port, remove public_host and use remote install for OAuth access"
+        );
+        Ok(stored.config)
+    }
+
     pub fn validate(&self) -> Result<()> {
         let p = self.tool_prefix.as_ref().unwrap_or(&self.machine);
         ensure!(
@@ -92,7 +105,7 @@ impl Config {
         ensure!(
             self.session_send
                 .iter()
-                .all(|s| s == "codex" || (s == "claude" && self.public_host.is_none())),
+                .all(|s| matches!(s.as_str(), "codex" | "claude")),
             "Invalid session delivery policy"
         );
         let mut seen = HashSet::new();

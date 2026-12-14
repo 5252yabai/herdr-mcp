@@ -73,10 +73,7 @@ impl Config {
     }
     async fn dedicated_ready(&self, alias: &str, target: &Target) -> Result<bool> {
         let agent = &target.info;
-        if !self.writable.iter().any(|k| k == alias)
-            || !target.dedicated
-            || (self.public_host.is_some() && agent.kind() == "claude")
-        {
+        if !self.writable.iter().any(|k| k == alias) || !target.dedicated {
             return Ok(false);
         }
         match agent.state() {

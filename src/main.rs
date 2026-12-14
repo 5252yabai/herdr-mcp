@@ -44,7 +44,7 @@ enum Action {
 #[derive(Subcommand)]
 enum Service {
     Url {
-        #[arg(long)]
+        #[arg(long, hide = true)]
         local: bool,
     },
     Install,
@@ -84,9 +84,8 @@ async fn main() -> Result<()> {
         Action::Init { machine, prefix } => return init(&root, machine, prefix),
         Action::Remote { action } => match action {
             Remote::Install { settings } => {
-                let cfg: Config = load(&root.join("config.json"))?;
+                let cfg = Config::load(&root)?;
                 cfg.validate()?;
-                ensure!(cfg.public_host.is_none(), "Keep the secret URL local");
                 let file = root.join("remote.json");
                 if let [host, client_id, callback] = settings.as_slice() {
                     let new = oauth::Settings {
@@ -112,7 +111,7 @@ async fn main() -> Result<()> {
             Remote::Revoke => return grants::revoke(&root),
             Remote::Serve { port } => {
                 return serve(
-                    oauth::router(&root, load(&root.join("config.json"))?)?,
+                    oauth::router(&root, Config::load(&root)?)?,
                     port.unwrap_or(8042),
                 )
                 .await;
@@ -141,12 +140,7 @@ async fn main() -> Result<()> {
             8041,
         )
     } else {
-        (
-            load(&root.join("config.json"))?,
-            "secret",
-            "deliveries.sqlite",
-            8040,
-        )
+        (Config::load(&root)?, "secret", "deliveries.sqlite", 8040)
     };
     cfg.validate()?;
     let key = root.join(secret);
@@ -158,23 +152,17 @@ async fn main() -> Result<()> {
     ensure!(safe_id(token) && token.len() >= 43, "Invalid secret");
     let port = match service {
         Service::Install => return launch::install(&root, &cfg, queue.then_some("queue")),
-        Service::Url { local } => {
-            let base = match cfg.public_host.as_ref().filter(|_| !local) {
-                Some(host) => format!("https://{host}"),
-                None => format!("http://127.0.0.1:{default_port}"),
-            };
-            println!("{base}/{token}/mcp");
+        Service::Url { .. } => {
+            println!("http://127.0.0.1:{default_port}/{token}/mcp");
             return Ok(());
         }
         Service::Serve { port } => port,
     };
-    let mut hosts = vec!["127.0.0.1".to_string(), "localhost".to_string()];
-    hosts.extend(cfg.public_host.clone());
     let app = mcp::router(
         Arc::new(cfg),
         root.join(db),
         &format!("/{token}/mcp"),
-        hosts,
+        vec!["127.0.0.1".into(), "localhost".into()],
         false,
     );
     serve(app, port.unwrap_or(default_port)).await

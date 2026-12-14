@@ -147,10 +147,6 @@ fn claude_requires_live_matching_session_and_idle_prompt() {
         fs::read_to_string(d.path("calls")).unwrap(),
         "agent\np1\n계속\n"
     );
-    d.fake("claude");
-    let mut public = manual();
-    public["public_host"] = json!("home.example.org");
-    d.start(public).denied("send", send("wrong", "two"));
 }
 
 #[test]
