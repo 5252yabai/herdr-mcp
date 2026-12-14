@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, Discovery, printable},
+    config::{Config, printable},
     herdr::{Agent, Target},
 };
 use anyhow::Result;
@@ -30,29 +30,20 @@ impl Agent {
 }
 
 impl Config {
-    pub fn shared(&self, alias: &str) -> bool {
-        self.agents.contains_key(alias) || self.discovery == Discovery::Read
-    }
-
-    async fn tab_title(&self, id: Option<&str>) -> Result<Option<String>> {
-        let Some(id) = id else { return Ok(None) };
-        let data = self.query(&["tab", "get", id]).await?;
-        let tab = &data["tab"];
-        let label = tab["label"].as_str().unwrap_or_default().trim();
-        Ok(
-            (tab["tab_id"] == id && printable(label) && !label.is_empty() && !label.contains('/'))
-                .then(|| label.chars().take(80).collect()),
-        )
-    }
-
     async fn inspect(&self, alias: String, target: Target, include_preview: bool) -> Snapshot {
-        let title = if self.shared(&alias) {
-            self.tab_title(target.info.tab_id.as_deref()).await
+        let title = if self.shared(&alias)
+            && let Some(id) = &target.info.tab_id
+        {
+            self.herdr().tab_title(id).await
         } else {
             Ok(None)
         };
         let preview = if include_preview {
-            Some(self.visible_tail(&target, PREVIEW_LIMIT).await)
+            Some(
+                self.herdr()
+                    .visible_tail(&target.info.pane_id, PREVIEW_LIMIT)
+                    .await,
+            )
         } else {
             None
         };

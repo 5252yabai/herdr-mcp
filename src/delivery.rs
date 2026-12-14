@@ -1,7 +1,4 @@
-use crate::{
-    config::{Config, now, printable, safe_id},
-    herdr::Target,
-};
+use crate::config::{Config, now, printable, safe_id};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -50,38 +47,6 @@ fn reserve(tx: &Connection, id: &str, digest: &str) -> Result<Option<Value>> {
 }
 
 impl Config {
-    async fn confirmed_idle(&self, pane: &str) -> Result<bool> {
-        let state = self.query(&["agent", "explain", pane, "--json"]).await?;
-        Ok(state["state"] == "idle"
-            && state["visible_idle"] == true
-            && state["visible_blocker"] == false
-            && state["visible_working"] == false)
-    }
-    pub async fn ready(&self, alias: &str, target: &Target) -> Result<bool> {
-        if self.agents.contains_key(alias) {
-            return self.dedicated_ready(alias, target).await;
-        }
-        let agent = &target.info;
-        if agent.thread(self).is_none() {
-            return Ok(false);
-        }
-        match (agent.kind(), agent.state()) {
-            ("codex", "working" | "idle" | "done") => Ok(true),
-            ("claude", "idle" | "done") => self.confirmed_idle(&agent.pane_id).await,
-            _ => Ok(false),
-        }
-    }
-    async fn dedicated_ready(&self, alias: &str, target: &Target) -> Result<bool> {
-        let agent = &target.info;
-        if !self.writable.iter().any(|k| k == alias) || !target.dedicated {
-            return Ok(false);
-        }
-        match agent.state() {
-            "idle" => Ok(true),
-            "done" => self.confirmed_idle(&agent.pane_id).await,
-            _ => Ok(false),
-        }
-    }
     pub async fn send(
         &self,
         path: &Path,
@@ -181,8 +146,7 @@ impl Config {
         if info.kind() == "codex" {
             return Submission::queue(thread);
         }
-        let data = self.query(&["agent", "get", &info.pane_id]).await?;
-        let latest: crate::herdr::Agent = serde_json::from_value(data["agent"].clone())?;
+        let latest = self.herdr().agent(&info.pane_id).await?;
         ensure!(
             latest.terminal_id == info.terminal_id
                 && latest.pane_id == info.pane_id
@@ -223,11 +187,11 @@ impl Submission {
     ) -> Result<&'static str> {
         match self {
             Self::Prompt(pane) => {
-                cfg.query(&["agent", "prompt", &pane, message]).await?;
+                cfg.herdr().prompt(&pane, message).await?;
                 Ok("submitted")
             }
             Self::Pane(pane) => {
-                cfg.herdr(&["pane", "run", &pane, message]).await?;
+                cfg.herdr().run(&pane, message).await?;
                 Ok("submitted")
             }
             Self::Queue(exe, thread) => {

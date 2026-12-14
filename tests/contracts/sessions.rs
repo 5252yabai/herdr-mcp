@@ -150,6 +150,29 @@ fn claude_requires_live_matching_session_and_idle_prompt() {
 }
 
 #[test]
+fn claude_replaced_after_discovery_cannot_receive_the_pending_prompt() {
+    let d = Fixture::new();
+    d.fake("claude");
+    d.write(
+        ".claude/sessions/4.json",
+        json!({"sessionId":THREAD,"pid":4}).to_string(),
+    );
+    let api = d.start(auto());
+    assert_eq!(
+        api.ok("overview", json!({}))["agents"]["wiki"]["sendable"],
+        true
+    );
+    let mut replacement = agent("claude", THREAD);
+    replacement["terminal_id"] = json!("replacement");
+    d.write(
+        "current",
+        json!({"result":{"agent":replacement}}).to_string(),
+    );
+    api.denied("send", send("이어서 작업", "first"));
+    assert!(!d.path("calls").exists());
+}
+
+#[test]
 fn local_queue_requires_alias_retries_missing_binary_and_never_duplicates() {
     let d = Fixture::new();
     let api = d.launch(json!({"wiki":THREAD}), "queue");

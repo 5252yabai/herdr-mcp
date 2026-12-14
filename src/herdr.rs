@@ -1,3 +1,4 @@
+mod cli;
 use crate::config::{Config, Discovery, load, valid_thread};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -6,10 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
-    process::Stdio,
-    time::Duration,
 };
-use tokio::{process::Command, time::timeout};
 
 #[derive(Deserialize, Clone)]
 pub struct Agent {
@@ -144,33 +142,16 @@ pub struct Target {
 }
 
 impl Config {
-    pub async fn herdr(&self, args: &[&str]) -> Result<String> {
-        let mut cmd = Command::new("herdr");
-        cmd.args(["--session", &self.session])
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let out = timeout(Duration::from_secs(4), cmd.output()).await??;
-        ensure!(out.status.success(), "Herdr unavailable");
-        Ok(String::from_utf8(out.stdout)?)
+    pub fn shared(&self, alias: &str) -> bool {
+        self.agents.contains_key(alias) || self.discovery == Discovery::Read
     }
-    pub async fn query(&self, args: &[&str]) -> Result<Value> {
-        let data: Value = serde_json::from_str(&self.herdr(args).await?)?;
-        if args.starts_with(&["agent", "explain"]) {
-            return Ok(data);
-        }
-        data.get("result")
-            .cloned()
-            .context("Invalid Herdr response")
-    }
+
     pub async fn available(&self) -> Result<BTreeMap<String, Agent>> {
         let mut found = BTreeMap::new();
         if self.agents.is_empty() && self.discovery == Discovery::Off {
             return Ok(found);
         }
-        let list = self.query(&["agent", "list"]).await?;
-        let agents: Vec<Agent> = serde_json::from_value(list["agents"].clone())?;
+        let agents = self.herdr().agents().await?;
         let mut counts = BTreeMap::new();
         for agent in &agents {
             if let Some(id) = agent.thread(self) {
@@ -216,30 +197,14 @@ impl Config {
         Ok(found)
     }
     pub async fn checked(&self, info: Agent) -> Result<Option<Target>> {
-        let data = self
-            .query(&["pane", "process-info", "--pane", &info.pane_id])
-            .await?;
-        let fg: Foreground = serde_json::from_value(data["process_info"].clone())?;
+        let fg = self.herdr().foreground(&info.pane_id).await?;
         let Some(p) = fg.candidate(&info, self) else {
             return Ok(None);
         };
         let Some(name) = p.label() else {
             return Ok(None);
         };
-        let report = self
-            .query(&[
-                "agent",
-                "explain",
-                "--file",
-                "/dev/null",
-                "--agent",
-                name,
-                "--json",
-            ])
-            .await?;
-        if report["agent"] != info.kind()
-            || report["manifest_source"].as_str().is_none_or(str::is_empty)
-        {
+        if !self.herdr().recognizes(name, info.kind()).await? {
             return Ok(None);
         }
         Ok(Some(Target {
@@ -265,8 +230,7 @@ impl Config {
         }
         Ok(result)
     }
-}
-impl Config {
+
     pub async fn target(&self, alias: &str) -> Result<Target> {
         ensure!(self.shared(alias), "Not shared");
         let info = self
@@ -276,21 +240,37 @@ impl Config {
             .context("Agent unavailable")?;
         self.checked(info).await?.context("Unverified agent")
     }
-    pub async fn visible_tail(&self, target: &Target, limit: usize) -> Result<String> {
-        let screen = self
-            .herdr(&["pane", "read", &target.info.pane_id, "--source", "visible"])
-            .await?;
-        let text = screen.trim();
-        let start = text
-            .char_indices()
-            .rev()
-            .nth(limit - 1)
-            .map_or(0, |(i, _)| i);
-        Ok(text[start..].to_owned())
+    pub async fn ready(&self, alias: &str, target: &Target) -> Result<bool> {
+        if self.agents.contains_key(alias) {
+            return self.dedicated_ready(alias, target).await;
+        }
+        let agent = &target.info;
+        if agent.thread(self).is_none() {
+            return Ok(false);
+        }
+        match (agent.kind(), agent.state()) {
+            ("codex", "working" | "idle" | "done") => Ok(true),
+            ("claude", "idle" | "done") => self.herdr().confirmed_idle(&agent.pane_id).await,
+            _ => Ok(false),
+        }
+    }
+    async fn dedicated_ready(&self, alias: &str, target: &Target) -> Result<bool> {
+        let agent = &target.info;
+        if !self.writable.iter().any(|k| k == alias) || !target.dedicated {
+            return Ok(false);
+        }
+        match agent.state() {
+            "idle" => Ok(true),
+            "done" => self.herdr().confirmed_idle(&agent.pane_id).await,
+            _ => Ok(false),
+        }
     }
     pub async fn read(&self, alias: &str) -> Result<Value> {
         let target = self.target(alias).await?;
-        let screen = self.visible_tail(&target, 2000).await?;
+        let screen = self
+            .herdr()
+            .visible_tail(&target.info.pane_id, 2000)
+            .await?;
         let latest = self.target(alias).await?;
         ensure!(target.same_session(&latest), "Agent changed during read");
         Ok(json!({"agent":alias,"screen":screen}))
