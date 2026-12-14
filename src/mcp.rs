@@ -145,9 +145,10 @@ impl Server {
     }
 
     fn available(&self, allowed: bool) -> impl Iterator<Item = &(Action, Tool)> {
-        self.tools
-            .iter()
-            .filter(move |(action, _)| allowed || !matches!(action, Action::Send | Action::Result))
+        self.tools.iter().filter(move |(action, _)| match action {
+            Action::Send | Action::Result => allowed,
+            Action::Overview | Action::Status | Action::Read | Action::Threads => true,
+        })
     }
 
     async fn invoke(

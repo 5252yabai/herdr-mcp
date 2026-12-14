@@ -1,4 +1,5 @@
 use crate::{
+    codex::Queue,
     config::{Config, printable, valid_request_id},
     receipts::{self, Reservation},
 };
@@ -32,16 +33,9 @@ impl Config {
             Reservation::Existing(previous) => return Ok(previous),
             Reservation::New(pending) => pending,
         };
-        let (latest, binding, command) = self.prepare(alias).await?;
-        ensure!(destination == latest, "Conversation changed");
-        let client_id = if matches!(command, Submission::Queue(..)) {
-            crate::codex::message_id()?
-        } else {
-            None
-        };
-        let receipt = pending.commit(alias, &binding, client_id.as_deref())?;
-        let delivered = command.submit(self, message, client_id.as_deref()).await;
-        Ok(receipt.finish(delivered))
+        let (binding, command) = self.prepare(alias, &destination).await?;
+        let receipt = pending.commit(alias, &binding, command.client_id())?;
+        Ok(receipt.finish(command.submit(self, message).await))
     }
 
     async fn destination(&self, alias: &str) -> Result<String> {
@@ -63,21 +57,25 @@ impl Config {
         })
     }
 
-    async fn prepare(&self, alias: &str) -> Result<(String, String, Submission)> {
-        if let Some(threads) = &self.threads {
-            let thread = threads.get(alias).context("Unknown conversation")?;
-            return Submission::queue(thread);
+    async fn prepare(&self, alias: &str, destination: &str) -> Result<(String, Submission)> {
+        if self.threads.is_some() {
+            return Ok((
+                crate::result::fingerprint("codex", destination),
+                Submission::Queue(Queue::prepare(destination)?),
+            ));
         }
         let target = self.target(alias).await?;
         ensure!(self.ready(alias, &target).await?, "Not writable");
         let binding = target.binding(self, alias);
         let info = target.info;
         if self.agents.contains_key(alias) {
-            return Ok((info.terminal_id, binding, Submission::Pane(info.pane_id)));
+            ensure!(destination == info.terminal_id, "Terminal changed");
+            return Ok((binding, Submission::Pane(info.pane_id)));
         }
         let thread = info.thread(self).context("Unknown session")?;
+        ensure!(destination == thread, "Conversation changed");
         if info.kind() == "codex" {
-            return Submission::queue(thread);
+            return Ok((binding, Submission::Queue(Queue::prepare(thread)?)));
         }
         let latest = self.herdr().agent(&info.pane_id).await?;
         ensure!(
@@ -92,63 +90,30 @@ impl Config {
                     .is_some_and(|v| v.pid == target.pid),
             "Claude session changed"
         );
-        Ok((
-            thread.to_string(),
-            binding,
-            Submission::Prompt(info.pane_id),
-        ))
+        Ok((binding, Submission::Prompt(info.pane_id)))
     }
 }
+
 enum Submission {
     Pane(String),
     Prompt(String),
-    Queue(std::path::PathBuf, String),
+    Queue(Queue),
 }
+
 impl Submission {
-    fn queue(thread: &str) -> Result<(String, String, Submission)> {
-        Ok((
-            thread.to_owned(),
-            crate::result::fingerprint("codex", thread),
-            Self::Queue(which::which("codex")?, thread.to_owned()),
-        ))
-    }
-    async fn submit(
-        self,
-        cfg: &Config,
-        message: &str,
-        client_id: Option<&str>,
-    ) -> Result<&'static str> {
+    fn client_id(&self) -> Option<&str> {
         match self {
-            Self::Prompt(pane) => {
-                cfg.herdr().prompt(&pane, message).await?;
-                Ok("submitted")
-            }
-            Self::Pane(pane) => {
-                cfg.herdr().run(&pane, message).await?;
-                Ok("submitted")
-            }
-            Self::Queue(exe, thread) => {
-                if let Some(id) = client_id
-                    && let Some(client) = crate::codex::Client::connect().await
-                    && client.queue(&thread, id, message).await?
-                {
-                    return Ok("queued");
-                }
-                use std::{process::Stdio, time::Duration};
-                let mut cmd = tokio::process::Command::new(exe);
-                cmd.args(["queue", "--thread", &thread, "--message", message])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true);
-                ensure!(
-                    tokio::time::timeout(Duration::from_secs(10), cmd.status())
-                        .await??
-                        .success(),
-                    "Queue failed"
-                );
-                Ok("queued")
-            }
+            Self::Queue(queue) => queue.client_id(),
+            Self::Pane(_) | Self::Prompt(_) => None,
         }
+    }
+
+    async fn submit(self, cfg: &Config, message: &str) -> Result<&'static str> {
+        match self {
+            Self::Prompt(pane) => cfg.herdr().prompt(&pane, message).await?,
+            Self::Pane(pane) => cfg.herdr().run(&pane, message).await?,
+            Self::Queue(queue) => return queue.submit(message).await,
+        }
+        Ok("submitted")
     }
 }

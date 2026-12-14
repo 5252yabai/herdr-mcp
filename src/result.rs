@@ -31,10 +31,6 @@ impl Target {
 }
 
 impl Config {
-    pub fn sending(&self) -> bool {
-        !self.session_send.is_empty() || !self.writable.is_empty() || self.threads.is_some()
-    }
-
     pub async fn result(&self, path: &Path, remote: bool, id: Option<&Value>) -> Result<Value> {
         ensure!(self.sending(), "Delivery is disabled");
         let Record {
@@ -68,7 +64,7 @@ impl Config {
         if let Some(state) = outcome {
             result["execution"] = json!(state);
         } else if let (Some(t), Some(id)) = (thread, client_id)
-            && let Some(state) = crate::codex::Client::execution(&t, &id).await
+            && let Some(state) = crate::codex::execution(&t, &id).await
         {
             result["execution"] = json!(state);
             if matches!(state, "completed" | "failed" | "interrupted") {

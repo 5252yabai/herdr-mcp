@@ -74,6 +74,10 @@ pub fn safe_id(s: &str) -> bool {
 }
 
 impl Config {
+    pub fn sending(&self) -> bool {
+        !self.session_send.is_empty() || !self.writable.is_empty() || self.threads.is_some()
+    }
+
     pub fn load(root: &Path) -> Result<Self> {
         #[derive(Deserialize)]
         struct StoredConfig {

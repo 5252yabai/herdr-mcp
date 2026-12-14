@@ -10,7 +10,7 @@ use std::{
 use tokio::{net::UnixStream, time::timeout};
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
-pub struct Client(WebSocketStream<UnixStream>, u64);
+struct Client(WebSocketStream<UnixStream>, u64);
 
 fn socket() -> Option<PathBuf> {
     let home = env::var_os("CODEX_HOME")
@@ -23,7 +23,7 @@ fn socket() -> Option<PathBuf> {
         .then_some(path)
 }
 
-pub fn message_id() -> Result<Option<String>> {
+fn message_id() -> Result<Option<String>> {
     if socket().is_none() {
         return Ok(None);
     }
@@ -72,13 +72,13 @@ impl Client {
         c.send(json!({"method":"initialized","params":{}})).await?;
         Ok(c)
     }
-    pub async fn connect() -> Option<Self> {
+    async fn connect() -> Option<Self> {
         timeout(Duration::from_secs(2), Self::initialize())
             .await
             .ok()?
             .ok()
     }
-    pub async fn queue(mut self, thread: &str, id: &str, message: &str) -> Result<bool> {
+    async fn queue(mut self, thread: &str, id: &str, message: &str) -> Result<bool> {
         let params = json!({"threadId":thread,"clientUserMessageId":id,"input":[{"type":"text","text":message,"text_elements":[]}]});
         let Some(reply) = timeout(
             Duration::from_secs(8),
@@ -133,11 +133,55 @@ impl Client {
         }
         Ok("unknown")
     }
-    pub async fn execution(thread: &str, id: &str) -> Option<&'static str> {
-        let mut client = Self::connect().await?;
-        timeout(Duration::from_secs(4), client.find(thread, id))
-            .await
-            .ok()?
-            .ok()
+}
+
+pub async fn execution(thread: &str, id: &str) -> Option<&'static str> {
+    let mut client = Client::connect().await?;
+    timeout(Duration::from_secs(4), client.find(thread, id))
+        .await
+        .ok()?
+        .ok()
+}
+
+pub struct Queue {
+    exe: PathBuf,
+    thread: String,
+    client_id: Option<String>,
+}
+
+impl Queue {
+    pub fn prepare(thread: &str) -> Result<Self> {
+        Ok(Self {
+            exe: which::which("codex")?,
+            thread: thread.to_owned(),
+            client_id: message_id()?,
+        })
+    }
+
+    pub fn client_id(&self) -> Option<&str> {
+        self.client_id.as_deref()
+    }
+
+    pub async fn submit(self, message: &str) -> Result<&'static str> {
+        if let Some(id) = self.client_id()
+            && let Some(client) = Client::connect().await
+            && client.queue(&self.thread, id, message).await?
+        {
+            return Ok("queued");
+        }
+        use std::process::Stdio;
+        let mut cmd = tokio::process::Command::new(self.exe);
+        cmd.args(["queue", "--thread", &self.thread, "--message", message])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        ensure!(
+            timeout(Duration::from_secs(10), cmd.status())
+                .await??
+                .success(),
+            "Queue failed"
+        );
+        Ok("queued")
     }
 }
