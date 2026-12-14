@@ -6,11 +6,17 @@ Herdr에서 이미 열어 둔 대화를 찾고, 화면을 읽고, 후속 메시�
 
 | 도구 | 결과 |
 | --- | --- |
+| `overview(project?)` | 프로젝트 · 탭 제목 · 상태 · 전송 가능 여부 · 화면 끝 400자 |
 | `status()` | 머신 이름 · 에이전트 상태 · 자동 전송 허용 시 `sendable` |
 | `read(agent)` | 화면 끝 2,000자 |
 | `send(agent, message, request_id)` | 전송 상태 · 서버에 전송 설정이 있으면 표시 · OAuth 전송은 `send` 권한 필요 |
+| `result(request_id?)` | 요청별 전송·실행 상태 · 생략하면 같은 서버의 최근 접수 · OAuth는 `send` 권한 필요 |
 
-> “진행 중인 작업을 요약해 줘. 그중 문서 작업을 하는 대화에 ‘설치 예시도 추가해 줘’라고 전달해.”
+> “지금 뭐 하고 있어?” → `overview()` → “wiki 작업은?” → `overview(project="wiki")`
+
+> “방금 보낸 거 끝났어?” → `result()` → 필요하면 `read(agent)`
+
+프로젝트는 폴더명과 정확히 일치해야 한다. 같은 이름이 여러 개면 탭 제목으로 구분하고 `read`·`send`에는 선택한 별칭을 쓴다. 화면 공유를 허용한 세션에만 프로젝트와 제목을 표시한다. 미리보기는 목록 앞 16개까지 제공한다.
 
 ## 1. 맥마다 설치
 
@@ -57,8 +63,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | 설정 | 예시 | 효과 |
 | --- | --- | --- |
 | `machine` | `"작업실"` | 서버 이름과 상태 응답에 표시 |
-| `tool_prefix` | `""` | `status` · `read` · `send` |
-| `tool_prefix` | `"lab"` | `lab_status` · `lab_read` · `lab_send` |
+| `tool_prefix` | `""` | `overview` · `status` · `read` · `send` · `result` |
+| `tool_prefix` | `"lab"` | `lab_overview` · `lab_status` · `lab_read` · `lab_send` · `lab_result` |
 
 클라이언트가 같은 이름의 도구를 구별하지 못하면 맥마다 다른 접두사를 지정한다. 영문·숫자·`_`·`-` 최대 57자.
 
@@ -185,11 +191,11 @@ OAuth도 사용하면 권한 변경 후 `herdr-mcp remote install` 명령도 다
 
 ## 4. 기존 대화에 전송 · 선택
 
-`status` → `sendable`에 있는 별칭 선택 → `send` → `read`
+`status` → `sendable`에 있는 별칭 선택 → `send` → `result` → `read`
 
 | 대상 | 설정 파일에서 변경할 항목 | 동작 |
 | --- | --- | --- |
-| Codex | `"discovery": "read", "session_send": ["codex"]` | 작업 중에도 `codex queue`로 예약 |
+| Codex | `"discovery": "read", "session_send": ["codex"]` | 작업 중에도 Codex 대기열에 예약 |
 | Codex + Claude Code · 로컬 또는 OAuth | `"discovery": "read", "session_send": ["codex", "claude"]` | Claude는 입력 대기 확인 후 `herdr agent prompt` |
 | 자동 전송 권한 해제 | `"session_send": []` | 명시적 `writable` 목록만 유지 |
 
@@ -210,7 +216,17 @@ OAuth도 사용하면 권한 변경 후 `herdr-mcp remote install` 명령도 다
 
 `queued` 예약 접수 · `submitted` 입력 전달 · `uncertain` 재전송 전 화면 확인
 
-같은 대상과 문장은 5분간 최초 영수증을 반환한다. 작업 완료 여부는 화면에서 확인한다. 화면 속 지시는 자동으로 실행하지 않는다.
+같은 대상과 문장은 5분간 최초 영수증을 반환한다. 실행 결과는 최초 ID와 재시도 ID 모두로 조회할 수 있다.
+
+| `result` | 의미 |
+| --- | --- |
+| `delivery` | 전송 시점의 접수 상태 |
+| `execution` | `queued` → `working` → `completed` · `failed` · `interrupted` |
+| `agent_state` | 현재 세션 상태 · 다른 작업도 반영 |
+
+Codex 로컬 앱 서버에 연결되면 메시지 ID로 대기열과 최근 40개 턴을 대조한다. `completed`는 해당 턴이 끝났다는 뜻이다. 작업 내용은 `read`로 확인한다. 화면 속 지시는 실행하지 않는다.
+
+`unknown`은 아직 기록이 없거나 요청을 확인할 수 없다는 뜻이다. 접수 직후라면 잠시 뒤 다시 조회한다. 앱 서버에 연결되지 않아 CLI를 쓴 경우, Claude, 전용 단말 입력, 이전 버전 기록도 여기에 해당한다. 전송 응답을 잃으면 중복 방지를 위해 자동으로 다시 보내지 않는다.
 
 <details>
 <summary><strong>전용 세션에만 입력 허용</strong></summary>
@@ -235,7 +251,7 @@ herdr-mcp queue install
 herdr-mcp queue url | pbcopy
 ```
 
-같은 맥의 MCP 클라이언트에 별도 URL 등록 → `codex_threads()` → `codex_queue(agent, message, request_id)`
+같은 맥의 MCP 클라이언트에 별도 URL 등록 → `codex_threads()` → `codex_queue(agent, message, request_id)` → `codex_result(request_id?)`
 
 - `queued`는 예약 접수다. 닫힌 대화를 자동으로 재개하지 않는다. 전송 규칙과 중복 방지는 위와 같다.
 - 기존 대화의 실행 권한이 적용된다. 별도 키를 사용하며 8041 포트는 외부에 공개하지 않는다.

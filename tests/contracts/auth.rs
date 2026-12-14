@@ -250,7 +250,10 @@ fn python_grants_survive_upgrade() {
     );
     assert_eq!(t["scope"], "read send");
     api.bearer = Some(t["access_token"].as_str().unwrap().into());
-    assert_eq!(api.tools(), ["overview", "read", "send", "status"]);
+    assert_eq!(
+        api.tools(),
+        ["overview", "read", "result", "send", "status"]
+    );
 }
 
 #[test]
@@ -269,4 +272,8 @@ fn real_herdr_requires_write_scope_even_for_writable_agent() {
     api.bearer = Some(send_token["access_token"].as_str().unwrap().into());
     assert_eq!(api.ok("send", send("ok", "b"))["delivery"], "submitted");
     reply(&api, "read", "reply 1: ok");
+    assert_eq!(api.ok("result", json!({}))["delivery"], "submitted");
+    let read = tokens(&api, &grant(&s.d, &api, CLIENT, "read"));
+    api.bearer = Some(read["access_token"].as_str().unwrap().into());
+    api.denied("result", json!({"request_id":"b"}));
 }

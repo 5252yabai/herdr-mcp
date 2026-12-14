@@ -123,10 +123,16 @@ impl Config {
             db.execute_batch("COMMIT")?;
             return Ok(previous);
         }
-        let (latest, command) = self.prepare(alias).await?;
+        let (latest, binding, command) = self.prepare(alias).await?;
         ensure!(destination == latest, "Conversation changed");
+        let client_id = if matches!(command, Submission::Queue(..)) {
+            crate::codex::message_id()?
+        } else {
+            None
+        };
+        crate::result::track(&db, id, alias, &binding, client_id.as_deref())?;
         db.execute_batch("COMMIT")?;
-        let delivered = command.submit(self, message).await;
+        let delivered = command.submit(self, message, client_id.as_deref()).await;
         let state = match delivered {
             Ok(state)
                 if db
@@ -142,16 +148,17 @@ impl Config {
         };
         Ok(json!({"receipt":id,"delivery":state}))
     }
-    async fn prepare(&self, alias: &str) -> Result<(String, Submission)> {
+    async fn prepare(&self, alias: &str) -> Result<(String, String, Submission)> {
         if let Some(threads) = &self.threads {
             let thread = threads.get(alias).context("Unknown conversation")?;
             return Submission::queue(thread);
         }
         let target = self.target(alias).await?;
         ensure!(self.ready(alias, &target).await?, "Not writable");
+        let binding = target.binding(self, alias);
         let info = target.info;
         if self.agents.contains_key(alias) {
-            return Ok((info.terminal_id, Submission::Pane(info.pane_id)));
+            return Ok((info.terminal_id, binding, Submission::Pane(info.pane_id)));
         }
         let thread = info.thread(self).context("Unknown session")?;
         if info.kind() == "codex" {
@@ -171,7 +178,11 @@ impl Config {
                     .is_some_and(|v| v.pid == target.pid),
             "Claude session changed"
         );
-        Ok((thread.to_string(), Submission::Prompt(info.pane_id)))
+        Ok((
+            thread.to_string(),
+            binding,
+            Submission::Prompt(info.pane_id),
+        ))
     }
 }
 enum Submission {
@@ -180,13 +191,19 @@ enum Submission {
     Queue(std::path::PathBuf, String),
 }
 impl Submission {
-    fn queue(thread: &str) -> Result<(String, Submission)> {
+    fn queue(thread: &str) -> Result<(String, String, Submission)> {
         Ok((
             thread.to_owned(),
+            crate::result::fingerprint("codex", thread),
             Self::Queue(which::which("codex")?, thread.to_owned()),
         ))
     }
-    async fn submit(self, cfg: &Config, message: &str) -> Result<&'static str> {
+    async fn submit(
+        self,
+        cfg: &Config,
+        message: &str,
+        client_id: Option<&str>,
+    ) -> Result<&'static str> {
         match self {
             Self::Prompt(pane) => {
                 cfg.query(&["agent", "prompt", &pane, message]).await?;
@@ -197,6 +214,11 @@ impl Submission {
                 Ok("submitted")
             }
             Self::Queue(exe, thread) => {
+                if let Some(id) = client_id
+                    && let Some(client) = crate::codex::Client::connect().await
+                {
+                    return client.queue(&thread, id, message).await;
+                }
                 use std::{process::Stdio, time::Duration};
                 let mut cmd = tokio::process::Command::new(exe);
                 cmd.args(["queue", "--thread", &thread, "--message", message])

@@ -153,7 +153,10 @@ fn claude_requires_live_matching_session_and_idle_prompt() {
 fn local_queue_requires_alias_retries_missing_binary_and_never_duplicates() {
     let d = Fixture::new();
     let api = d.launch(json!({"wiki":THREAD}), "queue");
-    assert_eq!(api.tools(), ["codex_queue", "codex_threads"]);
+    assert_eq!(
+        api.tools(),
+        ["codex_queue", "codex_result", "codex_threads"]
+    );
     assert_eq!(
         api.ok("codex_threads", json!({})),
         json!({"threads":["wiki"]})

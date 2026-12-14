@@ -64,7 +64,7 @@ impl ServerHandler for Server {
             schema.insert("properties".into(), json!(properties));
             schema.insert(
                 "required".into(),
-                if name == "overview" {
+                if matches!(name, "overview" | "result" | "codex_result") {
                     json!([])
                 } else {
                     json!(params)
@@ -73,8 +73,16 @@ impl ServerHandler for Server {
             schema.insert("additionalProperties".into(), json!(false));
             Tool::new(self.0.name(name), description, schema)
         };
+        let result_tool = |name| {
+            tool(
+                name,
+                "Look up a send request by request_id, or the latest on this machine if omitted. Only execution describes this request. Agent state and delivery do not imply completion.",
+                &["request_id"],
+            )
+        };
         if self.0.threads.is_some() {
             return Ok(ListToolsResult::with_all_items(vec![
+                result_tool("codex_result"),
                 tool("codex_threads", "List registered local conversations.", &[]),
                 tool(
                     "codex_queue",
@@ -100,7 +108,8 @@ impl ServerHandler for Server {
                 &["agent"],
             ),
         ];
-        if !self.0.writable.is_empty() || !self.0.session_send.is_empty() {
+        if self.0.sending() {
+            tools.push(result_tool("result"));
             tools.push(tool("send","Send only on explicit request to the exact status alias. Reuse request_id for retries. Queued means accepted, not completed.", &["agent","message","request_id"]));
         }
         Ok(ListToolsResult::with_all_items(tools))
@@ -120,6 +129,7 @@ impl ServerHandler for Server {
         let arg = |name: &str| args.get(name).and_then(|v| v.as_str()).unwrap_or("");
         let result = if let Some(threads) = &self.0.threads {
             match req.name.as_ref() {
+                "codex_result" => self.0.result(&self.1, args.get("request_id")).await,
                 "codex_threads" => Ok(json!({"threads":threads.keys().collect::<Vec<_>>()})),
                 "codex_queue" => {
                     self.0
@@ -140,6 +150,8 @@ impl ServerHandler for Server {
             self.0.status(allowed).await
         } else if req.name == self.0.name("read") {
             self.0.read(arg("agent")).await
+        } else if allowed && req.name == self.0.name("result") {
+            self.0.result(&self.1, args.get("request_id")).await
         } else if allowed && req.name == self.0.name("send") {
             self.0
                 .send(&self.1, arg("agent"), arg("message"), arg("request_id"))

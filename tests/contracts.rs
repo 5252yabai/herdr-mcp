@@ -423,3 +423,34 @@ fn project_lookup_keeps_same_named_sessions_distinct_and_hides_paths() {
     assert!(!private.to_string().contains("wiki"));
     assert!(!private.to_string().contains("Review"));
 }
+
+#[test]
+fn receipt_is_not_completion_and_never_follows_a_replaced_agent() {
+    let d = Fixture::new();
+    d.fake("codex");
+    d.codex();
+    let api = d.start(auto());
+    api.denied("result", json!({"request_id":"missing"}));
+    api.ok("send", send("check", "one"));
+    api.ok("send", send("check", "duplicate"));
+    let result = api.ok("result", json!({"request_id":"duplicate"}));
+    assert_eq!(result["receipt"], "one");
+    assert_eq!(result["delivery"], "queued");
+    assert_eq!(result["agent_state"], "idle");
+    assert_eq!(result["execution"], "unknown");
+    assert_eq!(result["agent"], "wiki");
+    assert!(!result.to_string().contains(THREAD));
+    assert_eq!(api.ok("result", json!({})), result);
+    drop(api);
+    let mut cfg = auto();
+    let new = "01901234-5678-789a-abcd-000000000124";
+    cfg["session_aliases"]["wiki"] = json!(new);
+    d.listing(json!([agent("codex", new)]));
+    let stale = d.start(cfg).ok("result", json!({"request_id":"one"}));
+    assert_eq!(stale["execution"], "unknown");
+    assert!(stale.get("agent_state").is_none());
+    assert!(stale.get("agent").is_none());
+}
+
+#[path = "contracts/tracking.rs"]
+mod tracking;

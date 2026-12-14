@@ -21,7 +21,7 @@ pub struct Agent {
     agent: Option<String>,
     agent_status: Option<String>,
     #[serde(default)]
-    agent_session: Value,
+    pub(crate) agent_session: Value,
 }
 impl Agent {
     pub fn kind(&self) -> &str {

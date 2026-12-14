@@ -22,7 +22,7 @@ pub const CALLBACK: &str = "https://client.example.org/callback/";
 pub struct Fixture(TempDir);
 impl Fixture {
     pub fn new() -> Self {
-        let dir = Self(tempfile::tempdir().unwrap());
+        let dir = Self(tempfile::tempdir_in("/tmp").unwrap());
         dir.write("secret", KEY);
         dir.write(
             "local-queue.secret",
@@ -54,6 +54,7 @@ impl Fixture {
         c.arg("--config-dir")
             .arg(self.dir())
             .env("HOME", self.dir())
+            .env("CODEX_HOME", self.path(".codex"))
             .env("PATH", self.dir())
             .current_dir(self.dir())
             .stdin(Stdio::null());

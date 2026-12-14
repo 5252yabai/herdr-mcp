@@ -10,7 +10,7 @@ axum = "0.8"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 libc = "0.2"
 plist = "1"
 rmcp = { version = "3.13.0", features = ["transport-streamable-http-server"] }
@@ -23,6 +23,7 @@ unicode-general-category = "1"
 url = "2"
 uuid = "1"
 which = "8"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 [profile.release]
 strip = true
