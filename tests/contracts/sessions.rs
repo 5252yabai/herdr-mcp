@@ -24,6 +24,18 @@ fn shells_and_wrong_scripts_never_receive_access() {
 }
 
 #[test]
+fn malformed_agent_lists_never_grant_access_to_a_registered_terminal() {
+    let d = Fixture::new();
+    d.fake("codex");
+    let api = d.start(manual());
+    let agents = json!([agent("codex", THREAD)]);
+    for invalid in [json!({"result":[agents]}), json!([{"agents":agents}])] {
+        d.write("list", invalid.to_string());
+        api.denied("read", json!({"agent":"wiki"}));
+    }
+}
+
+#[test]
 fn status_discovery_and_read_discovery_never_grant_write() {
     let d = Fixture::new();
     d.fake("codex");
@@ -146,6 +158,26 @@ fn claude_requires_live_matching_session_and_idle_prompt() {
     assert_eq!(
         fs::read_to_string(d.path("calls")).unwrap(),
         "agent\np1\n계속\n"
+    );
+}
+
+#[test]
+fn malformed_claude_acknowledgement_stays_uncertain_on_retry() {
+    let d = Fixture::new();
+    d.fake("claude");
+    d.write(
+        ".claude/sessions/4.json",
+        json!({"sessionId":THREAD,"pid":4}).to_string(),
+    );
+    d.write("reply", "[{}]");
+    let api = d.start(auto());
+    let message = send("check", "first");
+    assert_eq!(api.ok("send", message.clone())["delivery"], "uncertain");
+    d.write("reply", r#"{"result":{}}"#);
+    assert_eq!(api.ok("send", message)["delivery"], "uncertain");
+    assert_eq!(
+        fs::read_to_string(d.path("calls")).unwrap(),
+        "agent\np1\ncheck\n"
     );
 }
 

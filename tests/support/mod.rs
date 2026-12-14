@@ -245,7 +245,7 @@ case "$3 $4" in
     printf '%s\n' "$3" "$5" "$6" >> calls
     if [ -e fail ]; then exit 1; fi
     if [ -e wait ]; then while [ -e wait ]; do /bin/sleep 0.02; done; fi
-    echo '{"result":{}}';;
+    if [ -e reply ]; then /bin/cat reply; else echo '{"result":{}}'; fi;;
  *) exit 1;;
 esac"#,
         );

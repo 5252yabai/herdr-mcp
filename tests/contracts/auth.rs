@@ -325,6 +325,10 @@ fn real_herdr_requires_write_scope_even_for_writable_agent() {
     let read = tokens(&api, &grant(&s.d, &api, CLIENT, "read"));
     api.bearer = Some(read["access_token"].as_str().unwrap().into());
     assert_eq!(api.ok("status", json!({}))["sendable"], json!([]));
+    assert_eq!(
+        api.ok("overview", json!({}))["agents"]["wiki"]["sendable"],
+        false
+    );
     api.denied("send", send("blocked", "a"));
     let screen = api.ok("read", json!({"agent":"wiki"}));
     assert_eq!(screen["screen"], "agent online");

@@ -1,7 +1,7 @@
 use super::{Agent, Foreground};
 use crate::config::{Config, printable};
-use anyhow::{Result, ensure};
-use serde::{Deserialize, de::DeserializeOwned};
+use anyhow::{Context, Result, ensure};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::{process::Command, time::timeout};
@@ -31,39 +31,31 @@ impl Client<'_> {
         Ok(String::from_utf8(out.stdout)?)
     }
 
-    async fn query<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T> {
-        #[derive(Deserialize)]
-        struct Response<T> {
-            result: T,
-        }
-        Ok(serde_json::from_str::<Response<T>>(&self.output(args).await?)?.result)
+    async fn query(&self, args: &[&str]) -> Result<Value> {
+        let mut response: Value = serde_json::from_str(&self.output(args).await?)?;
+        response
+            .get_mut("result")
+            .map(Value::take)
+            .context("Missing Herdr result")
+    }
+
+    async fn field<T: DeserializeOwned>(&self, args: &[&str], key: &str) -> Result<T> {
+        let mut result = self.query(args).await?;
+        let field = result.get_mut(key).context("Missing Herdr field")?;
+        Ok(serde_json::from_value(field.take())?)
     }
 
     pub(super) async fn agents(&self) -> Result<Vec<Agent>> {
-        #[derive(Deserialize)]
-        struct List {
-            agents: Vec<Agent>,
-        }
-        Ok(self.query::<List>(&["agent", "list"]).await?.agents)
+        self.field(&["agent", "list"], "agents").await
     }
 
     pub async fn agent(&self, pane: &str) -> Result<Agent> {
-        #[derive(Deserialize)]
-        struct Current {
-            agent: Agent,
-        }
-        Ok(self.query::<Current>(&["agent", "get", pane]).await?.agent)
+        self.field(&["agent", "get", pane], "agent").await
     }
 
     pub(super) async fn foreground(&self, pane: &str) -> Result<Foreground> {
-        #[derive(Deserialize)]
-        struct Info {
-            process_info: Foreground,
-        }
-        Ok(self
-            .query::<Info>(&["pane", "process-info", "--pane", pane])
-            .await?
-            .process_info)
+        self.field(&["pane", "process-info", "--pane", pane], "process_info")
+            .await
     }
 
     pub(super) async fn recognizes(&self, name: &str, kind: &str) -> Result<bool> {
@@ -96,7 +88,7 @@ impl Client<'_> {
     }
 
     pub async fn tab_title(&self, id: &str) -> Result<Option<String>> {
-        let data: Value = self.query(&["tab", "get", id]).await?;
+        let data = self.query(&["tab", "get", id]).await?;
         let tab = &data["tab"];
         let label = tab["label"].as_str().unwrap_or_default().trim();
         Ok(
@@ -119,8 +111,7 @@ impl Client<'_> {
     }
 
     pub async fn prompt(&self, pane: &str, message: &str) -> Result<()> {
-        self.query::<Value>(&["agent", "prompt", pane, message])
-            .await?;
+        self.query(&["agent", "prompt", pane, message]).await?;
         Ok(())
     }
 

@@ -498,6 +498,21 @@ fn project_lookup_keeps_same_named_sessions_distinct_and_hides_paths() {
 }
 
 #[test]
+fn retrying_an_older_message_keeps_the_latest_original_receipt() {
+    let d = Fixture::new();
+    d.fake("codex");
+    let api = d.start(manual());
+    api.ok("send", send("first", "a"));
+    api.ok("send", send("second", "b"));
+    api.ok("send", send("first", "retry"));
+    assert_eq!(
+        api.ok("result", json!({"request_id":"retry"}))["receipt"],
+        "a"
+    );
+    assert_eq!(api.ok("result", json!({}))["receipt"], "b");
+}
+
+#[test]
 fn receipt_is_not_completion_and_never_follows_a_replaced_agent() {
     let d = Fixture::new();
     d.fake("codex");
