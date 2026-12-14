@@ -22,7 +22,14 @@ fn new_and_legacy_prefixes() {
             format!("{machine}_")
         };
         assert_eq!(api.initialize()["serverInfo"]["name"], machine);
-        assert_eq!(api.tools(), vec![format!("{p}read"), format!("{p}status")]);
+        assert_eq!(
+            api.tools(),
+            vec![
+                format!("{p}overview"),
+                format!("{p}read"),
+                format!("{p}status")
+            ]
+        );
         assert_eq!(
             api.ok(&format!("{p}status"), json!({})),
             json!({"machine":machine,"agents":{}})
@@ -354,3 +361,36 @@ fn done_requires_confirmed_idle_and_no_blocker() {
 mod auth;
 #[path = "contracts/sessions.rs"]
 mod sessions;
+
+#[test]
+fn overview_returns_bounded_previews_only_for_shared_screens() {
+    let d = Fixture::new();
+    d.fake("codex");
+    let tail = "작".repeat(400);
+    d.write("screen", format!("omitted{tail}"));
+    let api = d.start(auto());
+    let v = api.ok("overview", json!({}));
+    assert_eq!(v["machine"], "studio");
+    assert_eq!(v["agents"]["wiki"]["state"], "idle");
+    assert_eq!(v["agents"]["wiki"]["preview"], tail);
+    assert_eq!(v["agents"]["wiki"]["sendable"], true);
+    d.write("changed", "invalid");
+    let restricted = d
+        .start(config(json!({"discovery":"status"})))
+        .ok("overview", json!({}));
+    let state = restricted["agents"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(state["state"], "idle");
+    assert!(state.get("preview").is_none());
+    assert!(d.path("changed").exists());
+    assert!(
+        api.ok("overview", json!({}))["agents"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}

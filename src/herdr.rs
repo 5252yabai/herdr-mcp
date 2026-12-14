@@ -256,10 +256,7 @@ impl Config {
 }
 impl Config {
     pub async fn target(&self, alias: &str) -> Result<Target> {
-        ensure!(
-            self.agents.contains_key(alias) || self.discovery == Discovery::Read,
-            "Not shared"
-        );
+        ensure!(self.shared(alias), "Not shared");
         let info = self
             .available()
             .await?
@@ -267,20 +264,32 @@ impl Config {
             .context("Agent unavailable")?;
         self.checked(info).await?.context("Unverified agent")
     }
-    pub async fn read(&self, alias: &str) -> Result<Value> {
-        let target = self.target(alias).await?;
+    pub async fn visible_tail(&self, target: &Target, limit: usize) -> Result<String> {
         let screen = self
             .herdr(&["pane", "read", &target.info.pane_id, "--source", "visible"])
             .await?;
-        let latest = self.target(alias).await?;
-        ensure!(
-            target.pid == latest.pid
-                && target.info.terminal_id == latest.info.terminal_id
-                && target.info.agent_session == latest.info.agent_session,
-            "Agent changed during read"
-        );
         let text = screen.trim();
-        let start = text.char_indices().rev().nth(1999).map_or(0, |(i, _)| i);
-        Ok(json!({"agent":alias,"screen":&text[start..]}))
+        let start = text
+            .char_indices()
+            .rev()
+            .nth(limit - 1)
+            .map_or(0, |(i, _)| i);
+        Ok(text[start..].to_owned())
+    }
+    pub async fn read(&self, alias: &str) -> Result<Value> {
+        let target = self.target(alias).await?;
+        let screen = self.visible_tail(&target, 2000).await?;
+        let latest = self.target(alias).await?;
+        ensure!(target.same_session(&latest), "Agent changed during read");
+        Ok(json!({"agent":alias,"screen":screen}))
+    }
+}
+impl Target {
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && self.info.terminal_id == other.info.terminal_id
+            && self.info.pane_id == other.info.pane_id
+            && self.info.kind() == other.info.kind()
+            && self.info.agent_session == other.info.agent_session
     }
 }

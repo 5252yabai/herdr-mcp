@@ -3,6 +3,7 @@ mod grants;
 mod herdr;
 mod launch;
 mod mcp;
+mod overview;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 mod config;

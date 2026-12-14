@@ -250,7 +250,7 @@ fn python_grants_survive_upgrade() {
     );
     assert_eq!(t["scope"], "read send");
     api.bearer = Some(t["access_token"].as_str().unwrap().into());
-    assert_eq!(api.tools(), ["read", "send", "status"]);
+    assert_eq!(api.tools(), ["overview", "read", "send", "status"]);
 }
 
 #[test]

@@ -37,6 +37,7 @@ def test_python_client_negotiates_and_calls_rust_tools(tmp_path, prefix):
         ):
             assert (await client.initialize()).serverInfo.name == "작업실"
             assert {t.name for t in (await client.list_tools()).tools} == {
+                prefix + "overview",
                 prefix + "read",
                 prefix + "status",
             }
