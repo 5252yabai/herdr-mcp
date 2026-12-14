@@ -1,4 +1,4 @@
-use crate::Config;
+use crate::config::Config;
 use axum::Router;
 use rmcp::{
     ErrorData, ServerHandler,
@@ -11,16 +11,15 @@ use rmcp::{
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
-#[derive(Clone)]
 struct Server {
-    cfg: Arc<Config>,
+    cfg: Config,
     receipts: PathBuf,
     remote: bool,
-    tools: Arc<[(Action, Tool)]>,
+    tools: Vec<(Action, Tool)>,
 }
 
-pub fn router(
-    cfg: Arc<Config>,
+pub(crate) fn router(
+    cfg: Config,
     receipts: PathBuf,
     path: &str,
     hosts: Vec<String>,
@@ -31,12 +30,12 @@ pub fn router(
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_allowed_hosts(hosts);
-    let server = Server {
-        tools: catalog(&cfg).into(),
+    let server = Arc::new(Server {
+        tools: catalog(&cfg),
         cfg,
         receipts,
         remote,
-    };
+    });
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
         Arc::new(LocalSessionManager::default()),
@@ -140,8 +139,7 @@ impl Server {
                 || ctx
                     .extensions
                     .get::<axum::http::request::Parts>()
-                    .and_then(|p| p.extensions.get::<crate::oauth::Permission>())
-                    .is_some_and(|v| v.0))
+                    .is_some_and(|p| p.extensions.get::<crate::oauth::SendAllowed>().is_some()))
     }
 
     fn available(&self, allowed: bool) -> impl Iterator<Item = &(Action, Tool)> {

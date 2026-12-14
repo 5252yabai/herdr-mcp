@@ -7,7 +7,7 @@
 | 도구와 화면 조회 | [MCP](../src/mcp.rs) · [미리보기](../src/herdr/overview.rs) | [도구 테스트](../tests/contracts.rs) |
 | 세션 판별과 입력 | [Herdr CLI](../src/herdr/cli.rs) · [세션](../src/herdr.rs) · [전송·결과 조회](../src/herdr/delivery.rs) | [격리 세션](../tests/contracts/sessions.rs) |
 | Codex 요청 추적 | [Codex](../src/herdr/delivery/codex.rs) · [전송 기록](../src/herdr/delivery/receipts.rs) | [요청별 상태](../tests/contracts/tracking.rs) |
-| 원격 권한 | [OAuth](../src/oauth.rs) · [토큰](../src/grants.rs) | [승인과 갱신](../tests/contracts/auth.rs) |
+| 원격 권한 | [OAuth](../src/oauth.rs) · [토큰](../src/oauth/grants.rs) | [승인과 갱신](../tests/contracts/auth.rs) |
 
 ## Rust
 

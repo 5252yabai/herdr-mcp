@@ -49,7 +49,7 @@ fn launchctl(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn install(root: &Path, cfg: &Config, mode: Option<&str>) -> Result<()> {
+pub(crate) fn install(root: &Path, cfg: &Config, mode: Option<&str>) -> Result<()> {
     let label = match mode {
         Some("queue") => "local.herdr-mcp.codex-queue",
         Some("remote") => "local.herdr-mcp.oauth",

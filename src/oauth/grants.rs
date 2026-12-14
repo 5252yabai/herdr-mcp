@@ -9,13 +9,13 @@ fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
 }
 
-pub fn open(file: &Path) -> Result<Connection> {
+pub(super) fn open(file: &Path) -> Result<Connection> {
     let db = Connection::open(file)?;
     db.busy_timeout(std::time::Duration::from_millis(500))?;
     db.execute("CREATE TABLE IF NOT EXISTS grants(kind TEXT, digest TEXT PRIMARY KEY, expires REAL, data TEXT)",[])?;
     Ok(db)
 }
-pub fn update<T>(file: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+pub(super) fn update<T>(file: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     let mut db = open(file)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("DELETE FROM grants WHERE expires<=?", [now()])?;
@@ -23,7 +23,7 @@ pub fn update<T>(file: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Resul
     tx.commit()?;
     Ok(result)
 }
-pub fn save(db: &Connection, kind: &str, expires: f64, data: Value) -> Result<String> {
+pub(super) fn save(db: &Connection, kind: &str, expires: f64, data: &Value) -> Result<String> {
     let key = random()?;
     db.execute(
         "INSERT INTO grants VALUES(?,?,?,?)",
@@ -31,7 +31,7 @@ pub fn save(db: &Connection, kind: &str, expires: f64, data: Value) -> Result<St
     )?;
     Ok(key)
 }
-pub fn lookup(db: &Connection, kind: &str, key: &str) -> Result<Value> {
+pub(super) fn lookup(db: &Connection, kind: &str, key: &str) -> Result<Value> {
     let data: String = db.query_row(
         "SELECT data FROM grants WHERE kind=? AND digest=? AND expires>?",
         params![kind, digest(key), now()],
@@ -39,14 +39,14 @@ pub fn lookup(db: &Connection, kind: &str, key: &str) -> Result<Value> {
     )?;
     Ok(serde_json::from_str(&data)?)
 }
-pub fn limit(db: &Connection, kind: &str, n: u32) -> Result<()> {
+pub(super) fn limit(db: &Connection, kind: &str, n: u32) -> Result<()> {
     let count: u32 = db.query_row("SELECT COUNT(*) FROM grants WHERE kind=?", [kind], |r| {
         r.get(0)
     })?;
     ensure!(count < n, "Too many requests");
     Ok(())
 }
-pub fn consume(db: &Connection, kind: &str, key: &str) -> Result<Value> {
+pub(super) fn consume(db: &Connection, kind: &str, key: &str) -> Result<Value> {
     let data = lookup(db, kind, key)?;
     ensure!(
         db.execute(
@@ -57,13 +57,13 @@ pub fn consume(db: &Connection, kind: &str, key: &str) -> Result<Value> {
     );
     Ok(data)
 }
-pub fn pair(root: &Path, send: bool) -> Result<String> {
+pub(crate) fn pair(root: &Path, send: bool) -> Result<String> {
     update(&root.join("oauth.sqlite"), |db| {
         db.execute("DELETE FROM grants WHERE kind='pair'", [])?;
-        save(db, "pair", now() + 300., json!({"send":send}))
+        save(db, "pair", now() + 300., &json!({"send":send}))
     })
 }
-pub fn revoke(root: &Path) -> Result<()> {
+pub(crate) fn revoke(root: &Path) -> Result<()> {
     open(&root.join("oauth.sqlite"))?.execute("DELETE FROM grants", [])?;
     Ok(())
 }
@@ -72,7 +72,12 @@ const DAY: i64 = 86_400;
 const REFRESH_LIFETIME: i64 = 90 * DAY;
 const ACCESS_LIFETIME: i64 = 15 * 60;
 
-pub fn issue(db: &Connection, client: &str, resource: &str, scopes: Vec<String>) -> Result<Value> {
+pub(super) fn issue(
+    db: &Connection,
+    client: &str,
+    resource: &str,
+    scopes: &[String],
+) -> Result<Value> {
     let time = now() as i64;
     let expiry = time + REFRESH_LIFETIME;
     let end = time + ACCESS_LIFETIME;
@@ -80,15 +85,17 @@ pub fn issue(db: &Connection, client: &str, resource: &str, scopes: Vec<String>)
         "UPDATE grants SET expires=? WHERE kind='client' AND digest=? AND expires>?",
         params![expiry + DAY, digest(client), time],
     )?;
-    let data = |expires| json!({"client_id":client,"resource":resource,"scopes":scopes,"expires_at":expires});
-    let access = save(db, "access", end as f64, data(end))?;
-    let refresh = save(db, "refresh", expiry as f64, data(expiry))?;
+    let mut data = json!({"resource":resource,"scopes":scopes});
+    let access = save(db, "access", end as f64, &data)?;
+    data["client_id"] = json!(client);
+    data["expires_at"] = json!(expiry);
+    let refresh = save(db, "refresh", expiry as f64, &data)?;
     Ok(
         json!({"access_token":access,"refresh_token":refresh,"scope":scopes.join(" "),"token_type":"Bearer","expires_in":end-time}),
     )
 }
 
-pub fn scopes(s: &str) -> Result<Vec<String>> {
+pub(super) fn scopes(s: &str) -> Result<Vec<String>> {
     let values: Vec<String> = s.split_ascii_whitespace().map(str::to_owned).collect();
     ensure!(
         values.iter().any(|k| k == "read") && values.iter().all(|k| k == "read" || k == "send"),
@@ -96,7 +103,7 @@ pub fn scopes(s: &str) -> Result<Vec<String>> {
     );
     Ok(values)
 }
-pub fn check_scope(s: &str, allowed: &[String]) -> Result<Vec<String>> {
+pub(super) fn check_scope(s: &str, allowed: &[String]) -> Result<Vec<String>> {
     let requested = scopes(s)?;
     ensure!(
         requested.iter().all(|k| allowed.contains(k)),
@@ -104,7 +111,7 @@ pub fn check_scope(s: &str, allowed: &[String]) -> Result<Vec<String>> {
     );
     Ok(requested)
 }
-pub fn scope_list(data: &Value) -> Result<Vec<String>> {
+pub(super) fn scope_list(data: &Value) -> Result<Vec<String>> {
     let list: Vec<String> =
         serde_json::from_value(data.get("scopes").context("Missing scopes")?.clone())?;
     ensure!(list.iter().any(|k| k == "read"), "Missing read scope");

@@ -7,9 +7,9 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum Discovery {
+pub(crate) enum Discovery {
     #[default]
     Off,
     Status,
@@ -17,23 +17,23 @@ pub enum Discovery {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-pub struct Config {
-    pub machine: String,
+pub(crate) struct Config {
+    pub(crate) machine: String,
     #[serde(skip)]
-    pub threads: Option<BTreeMap<String, String>>,
+    pub(crate) threads: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "prefix")]
-    pub tool_prefix: Option<String>,
+    pub(crate) tool_prefix: Option<String>,
     #[serde(default = "default_session")]
-    pub session: String,
+    pub(crate) session: String,
     #[serde(default)]
-    pub discovery: Discovery,
-    pub agents: BTreeMap<String, String>,
+    pub(crate) discovery: Discovery,
+    pub(crate) agents: BTreeMap<String, String>,
     #[serde(default)]
-    pub writable: Vec<String>,
+    pub(crate) writable: Vec<String>,
     #[serde(default)]
-    pub session_send: Vec<String>,
+    pub(crate) session_send: Vec<String>,
     #[serde(default)]
-    pub session_aliases: BTreeMap<String, String>,
+    pub(crate) session_aliases: BTreeMap<String, String>,
 }
 
 fn default_session() -> String {
@@ -43,7 +43,7 @@ fn prefix<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::E
     String::deserialize(d).map(Some)
 }
 
-pub fn printable(s: &str) -> bool {
+pub(crate) fn printable(s: &str) -> bool {
     use unicode_general_category::{GeneralCategory::*, get_general_category};
     s.chars().all(|c| {
         c == ' '
@@ -60,25 +60,25 @@ pub fn printable(s: &str) -> bool {
     })
 }
 
-pub fn valid_thread(id: &str) -> bool {
+pub(crate) fn valid_thread(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
 }
 
-pub fn valid_request_id(id: &str) -> bool {
+pub(crate) fn valid_request_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && safe_id(id)
 }
 
-pub fn safe_id(s: &str) -> bool {
+pub(crate) fn safe_id(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl Config {
-    pub fn sending(&self) -> bool {
+    pub(crate) fn sending(&self) -> bool {
         !self.session_send.is_empty() || !self.writable.is_empty() || self.threads.is_some()
     }
 
-    pub fn load(root: &Path) -> Result<Self> {
+    pub(crate) fn load(root: &Path) -> Result<Self> {
         #[derive(Deserialize)]
         struct StoredConfig {
             public_host: Option<serde::de::IgnoredAny>,
@@ -90,10 +90,25 @@ impl Config {
             stored.public_host.is_none(),
             "Stop forwarding the local port, remove public_host and use remote install for OAuth access"
         );
+        stored.config.validate()?;
         Ok(stored.config)
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn queue(root: &Path) -> Result<Self> {
+        let threads: BTreeMap<String, String> = load(&root.join("local-threads.json"))?;
+        ensure!(
+            threads.values().all(|id| valid_thread(id)),
+            "Invalid thread"
+        );
+        Ok(Self {
+            machine: "local-codex".into(),
+            tool_prefix: Some(String::new()),
+            threads: Some(threads),
+            ..Self::default()
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
         let p = self.tool_prefix.as_ref().unwrap_or(&self.machine);
         ensure!(
             printable(&self.machine)
@@ -130,17 +145,17 @@ impl Config {
     }
 }
 
-pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+pub(crate) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-pub fn random() -> Result<String> {
+pub(crate) fn random() -> Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("No secure randomness"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-pub fn rotate(path: &Path) -> Result<()> {
+pub(crate) fn rotate(path: &Path) -> Result<()> {
     let tmp = path.with_extension("new");
     use std::io::Write;
     fs::File::create_new(&tmp)?.write_all(random()?.as_bytes())?;
@@ -148,7 +163,7 @@ pub fn rotate(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn init(root: &Path, machine: Option<String>, prefix: String) -> Result<()> {
+pub(crate) fn init(root: &Path, machine: Option<String>, prefix: String) -> Result<()> {
     let machine = match machine {
         Some(v) => v,
         None => String::from_utf8(
@@ -175,7 +190,7 @@ pub fn init(root: &Path, machine: Option<String>, prefix: String) -> Result<()> 
     rotate(&root.join("secret"))
 }
 
-pub fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     #[cfg(debug_assertions)]
     if let Some(file) = std::env::var_os("HERDR_TEST_CLOCK") {
         return fs::read_to_string(file).unwrap().parse().unwrap();

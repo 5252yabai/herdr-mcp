@@ -1,7 +1,8 @@
-mod grants;
+mod config;
 mod herdr;
 mod launch;
 mod mcp;
+mod oauth;
 use anyhow::{Result, ensure};
 use axum::{
     extract::Request,
@@ -10,10 +11,8 @@ use axum::{
     response::Response,
 };
 use clap::{Parser, Subcommand};
-mod config;
-mod oauth;
-use config::*;
-use std::{fs, path::PathBuf, sync::Arc};
+use config::{Config, init, rotate, safe_id};
+use std::{fs, path::PathBuf};
 
 #[derive(Parser)]
 struct Cli {
@@ -85,38 +84,14 @@ async fn main() -> Result<()> {
     let (queue, service) = match cli.action {
         Action::Init { machine, prefix } => return init(&root, machine, prefix),
         Action::Remote { action } => match action {
-            Remote::Install { settings } => {
-                let cfg = Config::load(&root)?;
-                cfg.validate()?;
-                let file = root.join("remote.json");
-                if let [host, client_id, callback] = settings.as_slice() {
-                    let new = oauth::Settings {
-                        host: host.clone(),
-                        client_id: client_id.clone(),
-                        callback: callback.clone(),
-                    };
-                    new.validate()?;
-                    if load::<oauth::Settings>(&file).ok().as_ref() != Some(&new) {
-                        grants::revoke(&root)?;
-                        let tmp = root.join("remote.new");
-                        fs::write(&tmp, serde_json::to_vec_pretty(&new)?)?;
-                        fs::rename(tmp, &file)?;
-                    }
-                }
-                load::<oauth::Settings>(&file)?.validate()?;
-                return launch::install(&root, &cfg, Some("remote"));
-            }
+            Remote::Install { settings } => return oauth::install(&root, settings),
             Remote::Pair { send } => {
-                println!("{}", grants::pair(&root, send)?);
+                println!("{}", oauth::pair(&root, send)?);
                 return Ok(());
             }
-            Remote::Revoke => return grants::revoke(&root),
+            Remote::Revoke => return oauth::revoke(&root),
             Remote::Serve { port } => {
-                return serve(
-                    oauth::router(&root, Config::load(&root)?)?,
-                    port.unwrap_or(8042),
-                )
-                .await;
+                return serve(oauth::router(&root)?, port.unwrap_or(8042)).await;
             }
         },
         Action::Rotate => return rotate(&root.join("secret")),
@@ -124,19 +99,8 @@ async fn main() -> Result<()> {
         Action::Local(action) => (false, action),
     };
     let (cfg, secret, db, default_port) = if queue {
-        let threads: std::collections::BTreeMap<String, String> =
-            load(&root.join("local-threads.json"))?;
-        ensure!(
-            threads.values().all(|id| valid_thread(id)),
-            "Invalid thread"
-        );
         (
-            Config {
-                machine: "local-codex".into(),
-                tool_prefix: Some(String::new()),
-                threads: Some(threads),
-                ..Default::default()
-            },
+            Config::queue(&root)?,
             "local-queue.secret",
             "local-queue.sqlite",
             8041,
@@ -144,7 +108,6 @@ async fn main() -> Result<()> {
     } else {
         (Config::load(&root)?, "secret", "deliveries.sqlite", 8040)
     };
-    cfg.validate()?;
     let key = root.join(secret);
     if queue && matches!(service, Service::Install) && !key.exists() {
         rotate(&key)?
@@ -161,7 +124,7 @@ async fn main() -> Result<()> {
         Service::Serve { port } => port,
     };
     let app = mcp::router(
-        Arc::new(cfg),
+        cfg,
         root.join(db),
         &format!("/{token}/mcp"),
         vec!["127.0.0.1".into(), "localhost".into()],

@@ -1,9 +1,12 @@
+mod grants;
+use grants::{check_scope, consume, issue, limit, lookup, open, save, scope_list, scopes, update};
+pub(crate) use grants::{pair, revoke};
+
 use crate::{
     config::{self, Config, now},
-    grants::*,
-    mcp,
+    launch, mcp,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Form, Json, Router,
     extract::{DefaultBodyLimit, Path as Segment, Query, Request, State},
@@ -15,19 +18,20 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
-pub struct Settings {
-    pub host: String,
-    pub client_id: String,
-    pub callback: String,
+#[derive(Deserialize, Serialize, PartialEq)]
+struct Settings {
+    host: String,
+    client_id: String,
+    callback: String,
 }
 
 impl Settings {
-    pub fn validate(&self) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         ensure!(
             self.host.contains('.')
                 && self
@@ -54,7 +58,6 @@ impl Settings {
     }
 }
 
-#[derive(Clone)]
 struct Auth {
     settings: Settings,
     issuer: String,
@@ -63,21 +66,46 @@ struct Auth {
 }
 
 #[derive(Clone)]
-pub struct Permission(pub bool);
+pub(crate) struct SendAllowed;
 
-pub fn router(root: &Path, cfg: Config) -> Result<Router> {
-    cfg.validate()?;
+pub(crate) fn install(root: &Path, settings: Vec<String>) -> Result<()> {
+    let cfg = Config::load(root)?;
+    let file = root.join("remote.json");
+    if settings.is_empty() {
+        config::load::<Settings>(&file)?.validate()?;
+    } else {
+        let [host, client_id, callback] = settings
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("Missing OAuth settings"))?;
+        let new = Settings {
+            host,
+            client_id,
+            callback,
+        };
+        new.validate()?;
+        if config::load::<Settings>(&file).ok().as_ref() != Some(&new) {
+            revoke(root)?;
+            let tmp = root.join("remote.new");
+            fs::write(&tmp, serde_json::to_vec_pretty(&new)?)?;
+            fs::rename(tmp, &file)?;
+        }
+    }
+    launch::install(root, &cfg, Some("remote"))
+}
+
+pub(crate) fn router(root: &Path) -> Result<Router> {
+    let cfg = Config::load(root)?;
     let settings: Settings = config::load(&root.join("remote.json"))?;
     settings.validate()?;
     let issuer = format!("https://{}", settings.host);
-    let auth = Auth {
+    let auth = Arc::new(Auth {
         resource: format!("{issuer}/mcp"),
         issuer,
         db: root.join("oauth.sqlite"),
         settings,
-    };
+    });
     let tools = mcp::router(
-        Arc::new(cfg),
+        cfg,
         root.join("deliveries.sqlite"),
         "/mcp",
         vec![auth.settings.host.clone()],
@@ -97,7 +125,7 @@ pub fn router(root: &Path, cfg: Config) -> Result<Router> {
         .layer(middleware::from_fn_with_state(auth, host)))
 }
 
-async fn host(State(auth): State<Auth>, req: Request, next: Next) -> Response {
+async fn host(State(auth): State<Arc<Auth>>, req: Request, next: Next) -> Response {
     if req
         .headers()
         .get(header::HOST)
@@ -117,13 +145,13 @@ async fn host(State(auth): State<Auth>, req: Request, next: Next) -> Response {
     res
 }
 
-async fn resource(State(a): State<Auth>) -> Json<Value> {
+async fn resource(State(a): State<Arc<Auth>>) -> Json<Value> {
     Json(
         json!({"resource":a.resource,"authorization_servers":[format!("{}/",a.issuer)],"scopes_supported":["read","send"],"bearer_methods_supported":["header"]}),
     )
 }
 
-async fn metadata(State(a): State<Auth>) -> Json<Value> {
+async fn metadata(State(a): State<Arc<Auth>>) -> Json<Value> {
     Json(
         json!({"issuer":format!("{}/",a.issuer),"authorization_endpoint":format!("{}/authorize",a.issuer),
         "token_endpoint":format!("{}/token",a.issuer),"registration_endpoint":format!("{}/register",a.issuer),
@@ -132,12 +160,11 @@ async fn metadata(State(a): State<Auth>) -> Json<Value> {
     )
 }
 
-use anyhow::Context;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 
 impl Auth {
-    fn access(&self, headers: &HeaderMap) -> Result<Permission> {
+    fn access(&self, headers: &HeaderMap) -> Result<bool> {
         let header = headers
             .get(header::AUTHORIZATION)
             .context("Unauthorized")?
@@ -146,7 +173,7 @@ impl Auth {
         ensure!(scheme.eq_ignore_ascii_case("Bearer"), "Not bearer");
         let data = lookup(&open(&self.db)?, "access", key)?;
         ensure!(data["resource"] == self.resource, "Wrong resource");
-        Ok(Permission(scope_list(&data)?.iter().any(|s| s == "send")))
+        Ok(scope_list(&data)?.iter().any(|s| s == "send"))
     }
 
     fn client(&self, db: &rusqlite::Connection, id: &str) -> Result<Vec<String>> {
@@ -161,9 +188,11 @@ impl Auth {
     }
 }
 
-async fn authenticate(State(a): State<Auth>, mut req: Request, next: Next) -> Response {
-    if let Ok(access) = a.access(req.headers()) {
-        req.extensions_mut().insert(access);
+async fn authenticate(State(a): State<Arc<Auth>>, mut req: Request, next: Next) -> Response {
+    if let Ok(may_send) = a.access(req.headers()) {
+        if may_send {
+            req.extensions_mut().insert(SendAllowed);
+        }
         return next.run(req).await;
     }
     (
@@ -193,7 +222,7 @@ struct Authorization {
 }
 
 async fn authorize(
-    State(a): State<Auth>,
+    State(a): State<Arc<Auth>>,
     Query(p): Query<Authorization>,
 ) -> Result<Redirect, Status> {
     let ticket=update(&a.db,|db|{
@@ -202,12 +231,15 @@ async fn authorize(
         ensure!(p.code_challenge_method=="S256"&&p.code_challenge.len()==43&&config::safe_id(&p.code_challenge),"Invalid PKCE");
         let scopes=match &p.scope{Some(s)=>check_scope(s,&allowed)?,None=>allowed};
         limit(db,"pending",100)?;
-        save(db,"pending",now()+300.,json!({"client_id":p.client_id,"code_challenge":p.code_challenge,"resource":p.resource,"scopes":scopes,"state":p.state,"implicit":p.scope.is_none(),"redirect_uri":p.redirect_uri}))
+        save(db,"pending",now()+300.,&json!({"client_id":p.client_id,"code_challenge":p.code_challenge,"resource":p.resource,"scopes":scopes,"state":p.state,"implicit":p.scope.is_none(),"redirect_uri":p.redirect_uri}))
     }).map_err(|_|Status::BAD_REQUEST)?;
     Ok(Redirect::to(&format!("{}/approve/{ticket}", a.issuer)))
 }
 
-async fn form(State(a): State<Auth>, Segment(ticket): Segment<String>) -> Result<Response, Status> {
+async fn form(
+    State(a): State<Arc<Auth>>,
+    Segment(ticket): Segment<String>,
+) -> Result<Response, Status> {
     let data = open(&a.db)
         .and_then(|db| lookup(&db, "pending", &ticket))
         .map_err(|_| Status::FORBIDDEN)?;
@@ -248,7 +280,7 @@ struct Pair {
 }
 
 async fn approve(
-    State(a): State<Auth>,
+    State(a): State<Arc<Auth>>,
     Segment(ticket): Segment<String>,
     headers: HeaderMap,
     Form(form): Form<Pair>,
@@ -270,19 +302,18 @@ async fn approve(
             );
             data["scopes"] = json!(["read"]);
         }
-        let state = data["state"].take();
+        let fields = data.as_object_mut().context("Invalid ticket")?;
+        fields.remove("implicit");
+        let state = fields.remove("state").context("Missing state")?;
         db.execute(
             "DELETE FROM grants WHERE kind IN ('code','refresh','access')",
             [],
         )?;
-        let expires = now() + 60.;
-        data["expires_at"] = json!(expires);
-        data["redirect_uri_provided_explicitly"] = json!(true);
-        let code = save(db, "code", expires, data)?;
+        let code = save(db, "code", now() + 60., &data)?;
         let mut url = url::Url::parse(&a.settings.callback)?;
         url.query_pairs_mut()
             .append_pair("code", &code)
-            .append_pair("state", state.as_str().context("Missing state")?);
+            .append_pair("state", state.as_str().context("Invalid state")?);
         Ok(url)
     })
     .map_err(|_| Status::FORBIDDEN)?;
@@ -305,7 +336,7 @@ fn error(status: Status, name: &str) -> Response {
     (status, Json(json!({"error":name}))).into_response()
 }
 
-async fn token(State(a): State<Auth>, Form(p): Form<Exchange>) -> Response {
+async fn token(State(a): State<Arc<Auth>>, Form(p): Form<Exchange>) -> Response {
     if p.resource != a.resource {
         return error(Status::BAD_REQUEST, "invalid_target");
     }
@@ -339,7 +370,7 @@ async fn token(State(a): State<Auth>, Form(p): Form<Exchange>) -> Response {
                     .is_some_and(|expiry| expiry > now() as i64),
                 "Expired refresh token"
             );
-            return issue(db, &p.client_id, &a.resource, scopes);
+            return issue(db, &p.client_id, &a.resource, &scopes);
         }
         ensure!(p.grant_type == "authorization_code", "Invalid grant");
         let data = consume(db, "code", p.code.as_deref().context("Missing code")?)?;
@@ -362,7 +393,7 @@ async fn token(State(a): State<Auth>, Form(p): Form<Exchange>) -> Response {
                 && data["redirect_uri"] == a.settings.callback,
             "Invalid code"
         );
-        issue(db, &p.client_id, &a.resource, scope_list(&data)?)
+        issue(db, &p.client_id, &a.resource, &scope_list(&data)?)
     });
     match result {
         Ok(v) => Json(v).into_response(),
@@ -379,8 +410,8 @@ struct Registration {
     scope: Option<String>,
 }
 
-async fn register(State(a): State<Auth>, Json(p): Json<Registration>) -> Response {
-    if p.redirect_uris != [a.settings.callback] {
+async fn register(State(a): State<Arc<Auth>>, Json(p): Json<Registration>) -> Response {
+    if p.redirect_uris != std::slice::from_ref(&a.settings.callback) {
         return error(Status::BAD_REQUEST, "invalid_redirect_uri");
     }
     let result = update(&a.db, |db| {
@@ -394,7 +425,7 @@ async fn register(State(a): State<Auth>, Json(p): Json<Registration>) -> Respons
         );
         limit(db, "client", 256)?;
         let scope = scopes(p.scope.as_deref().unwrap_or("read send"))?.join(" ");
-        let client = save(db, "client", now() + 31. * 86400., json!({"scope":scope}))?;
+        let client = save(db, "client", now() + 31. * 86400., &json!({"scope":scope}))?;
         Ok(
             json!({"client_id":client,"client_id_issued_at":now() as u64,"redirect_uris":p.redirect_uris,"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"scope":scope}),
         )
