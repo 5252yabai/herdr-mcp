@@ -64,6 +64,10 @@ pub fn valid_thread(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
 }
 
+pub fn valid_request_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && safe_id(id)
+}
+
 pub fn safe_id(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')

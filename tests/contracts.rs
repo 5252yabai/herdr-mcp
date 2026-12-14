@@ -359,7 +359,7 @@ fn disconnected_delivery_stays_uncertain() {
 }
 
 #[test]
-fn slow_delivery_does_not_block_status() {
+fn status_and_receipt_remain_available_until_delivery_is_acknowledged() {
     let d = Fixture::new();
     d.fake("codex");
     d.write("wait", "");
@@ -374,9 +374,12 @@ fn slow_delivery_does_not_block_status() {
         }
         assert!(d.path("calls").exists());
         assert_eq!(api.ok("status", json!({}))["agents"]["wiki"], "idle");
+        let request = json!({"request_id":"one"});
+        assert_eq!(api.ok("result", request.clone())["delivery"], "uncertain");
         assert!(!pending.is_finished());
         fs::remove_file(d.path("wait")).unwrap();
         assert_eq!(pending.join().unwrap()["delivery"], "submitted");
+        assert_eq!(api.ok("result", request)["delivery"], "submitted");
     });
 }
 
