@@ -4,24 +4,30 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     time::Duration,
 };
 use tempfile::TempDir;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_herdr-mcp");
-pub const KEY: &str = "mcp_000000000000000000000000000000000000000";
-pub const THREAD: &str = "01901234-5678-789a-abcd-000000000123";
-pub const HOST: &str = "work.example.org";
-pub const ISSUER: &str = "https://work.example.org";
-pub const RESOURCE: &str = "https://work.example.org/mcp";
-pub const CLIENT: &str = "https://client.example.org/client.json";
-pub const CALLBACK: &str = "https://client.example.org/callback/";
+pub(super) const BIN: &str = env!("CARGO_BIN_EXE_herdr-mcp");
+pub(super) const KEY: &str = "mcp_000000000000000000000000000000000000000";
+pub(super) const THREAD: &str = "01901234-5678-789a-abcd-000000000123";
+pub(super) const HOST: &str = "work.example.org";
+pub(super) const ISSUER: &str = "https://work.example.org";
+pub(super) const RESOURCE: &str = "https://work.example.org/mcp";
+pub(super) const CLIENT: &str = "https://client.example.org/client.json";
+pub(super) const CALLBACK: &str = "https://client.example.org/callback/";
 
-pub struct Fixture(TempDir);
+pub(super) enum Mode {
+    Local,
+    Queue,
+    Remote,
+}
+
+pub(super) struct Fixture(TempDir);
 impl Fixture {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = Self(tempfile::tempdir_in("/tmp").unwrap());
         dir.write("secret", KEY);
         dir.write(
@@ -34,29 +40,26 @@ impl Fixture {
         );
         dir
     }
-    pub fn dir(&self) -> &Path {
-        self.0.path()
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
     }
-    pub fn path(&self, name: &str) -> PathBuf {
-        self.dir().join(name)
-    }
-    pub fn write(&self, name: &str, data: impl AsRef<[u8]>) {
+    pub(super) fn write(&self, name: &str, data: impl AsRef<[u8]>) {
         let p = self.path(name);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, data).unwrap()
     }
-    pub fn script(&self, name: &str, body: &str) {
+    fn script(&self, name: &str, body: &str) {
         self.write(name, format!("#!/bin/sh\nset -eu\n{body}\n"));
         fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o700)).unwrap()
     }
-    pub fn command(&self) -> Command {
+    pub(super) fn command(&self) -> Command {
         let mut c = Command::new(BIN);
         c.arg("--config-dir")
-            .arg(self.dir())
-            .env("HOME", self.dir())
+            .arg(self.0.path())
+            .env("HOME", self.0.path())
             .env("CODEX_HOME", self.path(".codex"))
-            .env("PATH", self.dir())
-            .current_dir(self.dir())
+            .env("PATH", self.0.path())
+            .current_dir(self.0.path())
             .stdin(Stdio::null());
         if self.path("real").exists() {
             c.env("HOME", std::env::home_dir().unwrap());
@@ -66,22 +69,20 @@ impl Fixture {
         }
         c
     }
-    pub fn start(&self, cfg: Value) -> Api {
-        self.launch(cfg, "")
-    }
-    pub fn launch(&self, cfg: Value, mode: &str) -> Api {
-        self.write(
-            if mode == "queue" {
-                "local-threads.json"
-            } else {
-                "config.json"
-            },
-            cfg.to_string(),
-        );
+    pub(super) fn launch(&self, mode: Mode, cfg: &Value) -> Api {
         let mut command = self.command();
-        if !mode.is_empty() {
-            command.arg(mode);
-        }
+        let (config, secret) = match mode {
+            Mode::Local => ("config.json", Some("secret")),
+            Mode::Queue => {
+                command.arg("queue");
+                ("local-threads.json", Some("local-queue.secret"))
+            }
+            Mode::Remote => {
+                command.arg("remote");
+                ("config.json", None)
+            }
+        };
+        self.write(config, cfg.to_string());
         let mut child = command
             .args(["serve", "--port", "0"])
             .stdout(Stdio::piped())
@@ -100,16 +101,11 @@ impl Fixture {
             .unwrap()
             .parse::<u16>()
             .unwrap();
-        let (host, path) = if mode == "remote" {
-            (HOST.to_string(), "/mcp".into())
-        } else {
-            let key = fs::read_to_string(self.path(if mode == "queue" {
-                "local-queue.secret"
-            } else {
-                "secret"
-            }))
-            .unwrap();
+        let (host, path) = if let Some(secret) = secret {
+            let key = fs::read_to_string(self.path(secret)).unwrap();
             (format!("127.0.0.1:{port}"), format!("/{}/mcp", key.trim()))
+        } else {
+            (HOST.to_string(), "/mcp".into())
         };
         Api {
             _process: process,
@@ -127,7 +123,7 @@ impl Fixture {
     }
 }
 
-pub struct Process(pub Child);
+struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -135,26 +131,26 @@ impl Drop for Process {
     }
 }
 
-pub struct Api {
+pub(super) struct Api {
     _process: Process,
     http: Client,
     base: String,
-    pub host: String,
-    pub path: String,
-    pub bearer: Option<String>,
+    pub(super) host: String,
+    pub(super) path: String,
+    pub(super) bearer: Option<String>,
 }
 impl Api {
-    pub fn post(&self, path: &str) -> RequestBuilder {
+    pub(super) fn post(&self, path: &str) -> RequestBuilder {
         self.http
             .post(format!("{}{path}", self.base))
             .header("Host", &self.host)
     }
-    pub fn get(&self, path: &str) -> RequestBuilder {
+    pub(super) fn get(&self, path: &str) -> RequestBuilder {
         self.http
             .get(format!("{}{path}", self.base))
             .header("Host", &self.host)
     }
-    pub fn request(&self, path: &str, method: &str, params: Value) -> RequestBuilder {
+    pub(super) fn request(&self, path: &str, method: &str, params: Value) -> RequestBuilder {
         let mut req = self
             .post(path)
             .header("Accept", "application/json, text/event-stream")
@@ -165,7 +161,7 @@ impl Api {
         req
     }
     fn rpc(&self, method: &str, params: Value) -> Value {
-        let response = self
+        let mut response = self
             .request(&self.path, method, params)
             .send()
             .unwrap()
@@ -174,15 +170,21 @@ impl Api {
             .json::<Value>()
             .unwrap();
         assert!(response.get("error").is_none(), "{response}");
-        response["result"].clone()
+        response["result"].take()
     }
-    pub fn initialize(&self) -> Value {
+    pub(super) fn initialize(&self) -> Value {
         self.rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}))
     }
-    pub fn tools(&self) -> Vec<String> {
-        let mut names: Vec<_> = self.rpc("tools/list", json!({}))["tools"]
-            .as_array()
-            .unwrap()
+    pub(super) fn definitions(&self) -> Vec<Value> {
+        let Value::Array(tools) = self.rpc("tools/list", json!({}))["tools"].take() else {
+            panic!("Missing tools array")
+        };
+        tools
+    }
+
+    pub(super) fn tools(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .definitions()
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_owned())
             .collect();
@@ -192,33 +194,33 @@ impl Api {
     fn call(&self, tool: &str, args: Value) -> Value {
         self.rpc("tools/call", json!({"name":tool,"arguments":args}))
     }
-    pub fn ok(&self, tool: &str, args: Value) -> Value {
-        let r = self.call(tool, args);
+    pub(super) fn ok(&self, tool: &str, args: Value) -> Value {
+        let mut r = self.call(tool, args);
         assert_ne!(r["isError"], true, "{tool} failed: {r}");
-        r["structuredContent"].clone()
+        r["structuredContent"].take()
     }
-    pub fn denied(&self, tool: &str, args: Value) {
+    pub(super) fn denied(&self, tool: &str, args: Value) {
         let r = self.call(tool, args);
         assert_eq!(r["isError"], true, "{tool} unexpectedly succeeded");
         assert!(r["structuredContent"].is_null());
     }
 }
 
-pub fn agent(kind: &str, thread: &str) -> Value {
+pub(super) fn agent(kind: &str, thread: &str) -> Value {
     json!({"terminal_id":"t1","pane_id":"p1","agent":kind,"agent_status":"idle","agent_session":{"agent":kind,"source":format!("herdr:{kind}"),"kind":"id","value":thread}})
 }
 
 impl Fixture {
-    pub fn listing(&self, agents: Value) {
+    pub(super) fn listing(&self, agents: Value) {
         self.write("list", json!({"result":{"agents":agents}}).to_string())
     }
-    pub fn process(&self, info: Value) {
+    pub(super) fn process(&self, info: Value) {
         self.write(
             "process",
             json!({"result":{"process_info":info}}).to_string(),
         )
     }
-    pub fn fake(&self, kind: &str) {
+    pub(super) fn fake(&self, kind: &str) {
         self.listing(json!([agent(kind, THREAD)]));
         self.process(json!({"shell_pid":4,"foreground_process_group_id":4,"foreground_processes":[{"name":kind,"pid":4}]}));
         self.write("screen", "agent online");
@@ -250,35 +252,31 @@ case "$3 $4" in
 esac"#,
         );
     }
-    pub fn codex(&self) {
+    pub(super) fn codex(&self) {
         self.script("codex", r#"printf '%s\n' "$@" >> calls"#)
     }
 }
 
-pub fn manual() -> Value {
+pub(super) fn manual() -> Value {
     json!({"machine":"studio","tool_prefix":"","agents":{"wiki":"t1"},"writable":["wiki"]})
 }
-pub fn auto() -> Value {
+pub(super) fn auto() -> Value {
     json!({"machine":"studio","tool_prefix":"","agents":{},"discovery":"read","session_send":["codex","claude"],"session_aliases":{"wiki":THREAD}})
 }
-pub fn task(agent: &str, msg: &str, id: &str) -> Value {
+pub(super) fn task(agent: &str, msg: &str, id: &str) -> Value {
     json!({"agent":agent,"message":msg,"request_id":id})
 }
-pub fn send(msg: &str, id: &str) -> Value {
-    task("wiki", msg, id)
-}
-
-pub struct Isolated {
-    pub d: Fixture,
-    pub cfg: Value,
-    pub pane: String,
+pub(super) struct Isolated {
+    pub(super) d: Fixture,
+    pub(super) cfg: Value,
+    pane: String,
     name: String,
     server: Process,
 }
 impl Isolated {
-    pub fn new(kind: &str, binary: &str) -> Self {
+    pub(super) fn new(kind: &str, binary: &str) -> Self {
         let d = Fixture::new();
-        let name = format!("mcp-{}", d.dir().file_name().unwrap().to_string_lossy());
+        let name = format!("mcp-{}", d.0.path().file_name().unwrap().to_string_lossy());
         let real = which::which("herdr").unwrap();
         std::os::unix::fs::symlink(&real, d.path("herdr")).unwrap();
         d.write("real", "");
@@ -293,7 +291,7 @@ int main(void) {
         );
         assert!(
             Command::new("cc")
-                .current_dir(d.dir())
+                .current_dir(d.0.path())
                 .args(["echo.c", "-o", binary])
                 .status()
                 .unwrap()
@@ -346,7 +344,7 @@ int main(void) {
         cmd.args(["--session", &self.name]);
         cmd
     }
-    pub fn run(&self, args: &[&str]) -> String {
+    pub(super) fn run(&self, args: &[&str]) -> String {
         let out = self.cmd().args(args).output().unwrap();
         assert!(
             out.status.success(),
@@ -355,7 +353,7 @@ int main(void) {
         );
         String::from_utf8(out.stdout).unwrap()
     }
-    pub fn add(&self, alias: &str, kind: &str, binary: &str) -> Value {
+    pub(super) fn add(&self, alias: &str, kind: &str, binary: &str) -> Value {
         let text = self.run(&[
             "agent",
             "start",
@@ -378,7 +376,7 @@ int main(void) {
         ]);
         info
     }
-    pub fn report(&self, id: &str) {
+    pub(super) fn report(&self, id: &str) {
         let seq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -412,7 +410,7 @@ impl Drop for Isolated {
         let _ = self.cmd().args(["session", "delete"]).output();
     }
 }
-pub fn reply(api: &Api, tool: &str, text: &str) {
+pub(super) fn reply(api: &Api, tool: &str, text: &str) {
     for _ in 0..40 {
         let screen = api.ok(tool, json!({"agent":"wiki"}));
         if screen["screen"]

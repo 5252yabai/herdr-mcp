@@ -74,9 +74,9 @@ fn only_the_matching_user_message_can_complete_a_request() {
         let d = Fixture::new();
         d.codex();
         let server = daemon(&d, end);
-        let api = d.launch(json!({"wiki":THREAD}), "queue");
+        let api = d.launch(Mode::Queue, &json!({"wiki":THREAD}));
         assert_eq!(
-            api.ok("codex_queue", send("probe", "one"))["delivery"],
+            api.ok("codex_queue", task("wiki", "probe", "one"))["delivery"],
             "queued"
         );
         assert!(!d.path("calls").exists());
@@ -95,10 +95,10 @@ fn lost_ack_never_retries_through_cli() {
     d.fake("codex");
     d.codex();
     let server = daemon(&d, "lost");
-    let api = d.start(auto());
+    let api = d.launch(Mode::Local, &auto());
     for _ in 0..2 {
         assert_eq!(
-            api.ok("send", send("probe", "one"))["delivery"],
+            api.ok("send", task("wiki", "probe", "one"))["delivery"],
             "uncertain"
         );
     }
@@ -111,9 +111,9 @@ fn unsupported_queue_method_falls_back_exactly_once() {
     let d = Fixture::new();
     d.codex();
     let server = daemon(&d, "unsupported");
-    let api = d.launch(json!({"wiki":THREAD}), "queue");
+    let api = d.launch(Mode::Queue, &json!({"wiki":THREAD}));
     assert_eq!(
-        api.ok("codex_queue", send("probe", "one"))["delivery"],
+        api.ok("codex_queue", task("wiki", "probe", "one"))["delivery"],
         "queued"
     );
     server.join().unwrap();

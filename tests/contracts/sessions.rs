@@ -7,13 +7,13 @@ fn shells_and_wrong_scripts_never_receive_access() {
     for mode in ["off", "status", "read"] {
         let mut cfg = manual();
         cfg["discovery"] = json!(mode);
-        let api = d.start(cfg);
+        let api = d.launch(Mode::Local, &cfg);
         assert_eq!(api.ok("status", json!({}))["agents"], json!({}));
         api.denied("read", json!({"agent":"wiki"}));
-        api.denied("send", send("wrong", "one"));
+        api.denied("send", task("wiki", "wrong", "one"));
     }
     d.fake("gemini");
-    let api = d.start(manual());
+    let api = d.launch(Mode::Local, &manual());
     for (script, visible) in [("/opt/bin/gemini.js", true), ("other.js", false)] {
         d.process(json!({"foreground_processes":[{"pid":3,"name":"node","argv":["node",script,"gemini"]}]}));
         assert_eq!(
@@ -27,7 +27,7 @@ fn shells_and_wrong_scripts_never_receive_access() {
 fn malformed_agent_lists_never_grant_access_to_a_registered_terminal() {
     let d = Fixture::new();
     d.fake("codex");
-    let api = d.start(manual());
+    let api = d.launch(Mode::Local, &manual());
     let agents = json!([agent("codex", THREAD)]);
     for invalid in [json!({"result":[agents]}), json!([{"agents":agents}])] {
         d.write("list", invalid.to_string());
@@ -42,7 +42,7 @@ fn status_discovery_and_read_discovery_never_grant_write() {
     for mode in ["status", "read"] {
         let cfg =
             config(json!({"discovery":mode,"writable":["manual"],"agents":{"manual":"absent"}}));
-        let api = d.start(cfg);
+        let api = d.launch(Mode::Local, &cfg);
         let states = api.ok("status", json!({}));
         let alias = states["agents"].as_object().unwrap().keys().next().unwrap();
         assert!(alias.starts_with("codex-"));
@@ -54,7 +54,10 @@ fn status_discovery_and_read_discovery_never_grant_write() {
         }
         api.denied("send", task(alias, "wrong", "id"));
         let manual = config(json!({"discovery":"read","agents":{(alias):"absent"}}));
-        assert_eq!(d.start(manual).ok("status", json!({}))["agents"], json!({}));
+        assert_eq!(
+            d.launch(Mode::Local, &manual).ok("status", json!({}))["agents"],
+            json!({})
+        );
     }
 }
 
@@ -67,11 +70,11 @@ fn collisions_and_duplicate_threads_are_excluded() {
     a["terminal_id"] = json!("term_10f2b");
     b["terminal_id"] = json!("term_2155e");
     d.listing(json!([a, b]));
-    let api = d.start(config(json!({"discovery":"read"})));
+    let api = d.launch(Mode::Local, &config(json!({"discovery":"read"})));
     api.denied("read", json!({"agent":"codex-57d3eac7"}));
     let mut other = agent("codex", "01901234-5678-789a-abcd-000000000124");
     d.listing(json!([a, b, other]));
-    let api = d.start(auto());
+    let api = d.launch(Mode::Local, &auto());
     let states = api.ok("status", json!({}));
     let ids = states["sendable"].as_array().unwrap();
     assert_eq!(ids.len(), 1);
@@ -86,7 +89,7 @@ fn unverified_and_blocked_conversations_cannot_receive_messages() {
     let d = Fixture::new();
     d.fake("codex");
     d.codex();
-    let api = d.start(auto());
+    let api = d.launch(Mode::Local, &auto());
     for mode in ["source", "missing", "blocked", "shell"] {
         let mut a = agent("codex", THREAD);
         match mode {
@@ -115,7 +118,7 @@ fn unverified_and_blocked_conversations_cannot_receive_messages() {
 fn volta_and_node_require_a_single_foreground_codex() {
     let d = Fixture::new();
     d.fake("codex");
-    let api = d.start(auto());
+    let api = d.launch(Mode::Local, &auto());
     let mut children = vec![
         json!({"pid":13,"name":"codex"}),
         json!({"pid":12,"name":"node","argv":["node","/bin/codex"]}),
@@ -138,7 +141,7 @@ fn volta_and_node_require_a_single_foreground_codex() {
 fn claude_requires_live_matching_session_and_idle_prompt() {
     let d = Fixture::new();
     d.fake("claude");
-    let api = d.start(auto());
+    let api = d.launch(Mode::Local, &auto());
     d.process(json!({"shell_pid":1,"foreground_process_group_id":11,"foreground_processes":[{"pid":13,"name":"node"},{"pid":12,"name":"claude.exe"},{"pid":11,"name":"volta-shim","argv0":"claude"}]}));
     for id in ["mismatch", THREAD] {
         d.write(
@@ -146,7 +149,7 @@ fn claude_requires_live_matching_session_and_idle_prompt() {
             json!({"sessionId":id,"pid":12}).to_string(),
         );
         if id != THREAD {
-            api.denied("send", send("check", "one"));
+            api.denied("send", task("wiki", "check", "one"));
         }
     }
     assert_eq!(api.ok("status", json!({}))["sendable"], json!(["wiki"]));
@@ -154,7 +157,10 @@ fn claude_requires_live_matching_session_and_idle_prompt() {
     a["agent_status"] = json!("done");
     d.listing(json!([a]));
     d.write("current", json!({"result":{"agent":a}}).to_string());
-    assert_eq!(api.ok("send", send("계속", "one"))["delivery"], "submitted");
+    assert_eq!(
+        api.ok("send", task("wiki", "계속", "one"))["delivery"],
+        "submitted"
+    );
     assert_eq!(
         fs::read_to_string(d.path("calls")).unwrap(),
         "agent\np1\n계속\n"
@@ -170,8 +176,8 @@ fn malformed_claude_acknowledgement_stays_uncertain_on_retry() {
         json!({"sessionId":THREAD,"pid":4}).to_string(),
     );
     d.write("reply", "[{}]");
-    let api = d.start(auto());
-    let message = send("check", "first");
+    let api = d.launch(Mode::Local, &auto());
+    let message = task("wiki", "check", "first");
     assert_eq!(api.ok("send", message.clone())["delivery"], "uncertain");
     d.write("reply", r#"{"result":{}}"#);
     assert_eq!(api.ok("send", message)["delivery"], "uncertain");
@@ -189,7 +195,7 @@ fn claude_replaced_after_discovery_cannot_receive_the_pending_prompt() {
         ".claude/sessions/4.json",
         json!({"sessionId":THREAD,"pid":4}).to_string(),
     );
-    let api = d.start(auto());
+    let api = d.launch(Mode::Local, &auto());
     assert_eq!(
         api.ok("overview", json!({}))["agents"]["wiki"]["sendable"],
         true
@@ -200,14 +206,14 @@ fn claude_replaced_after_discovery_cannot_receive_the_pending_prompt() {
         "current",
         json!({"result":{"agent":replacement}}).to_string(),
     );
-    api.denied("send", send("이어서 작업", "first"));
+    api.denied("send", task("wiki", "이어서 작업", "first"));
     assert!(!d.path("calls").exists());
 }
 
 #[test]
 fn local_queue_requires_alias_retries_missing_binary_and_never_duplicates() {
     let d = Fixture::new();
-    let api = d.launch(json!({"wiki":THREAD}), "queue");
+    let api = d.launch(Mode::Queue, &json!({"wiki":THREAD}));
     assert_eq!(
         api.tools(),
         ["codex_queue", "codex_result", "codex_threads"]
@@ -216,7 +222,7 @@ fn local_queue_requires_alias_retries_missing_binary_and_never_duplicates() {
         api.ok("codex_threads", json!({})),
         json!({"threads":["wiki"]})
     );
-    let args = send("다음 작업", "job-1");
+    let args = task("wiki", "다음 작업", "job-1");
     api.denied("codex_queue", args.clone());
     d.codex();
     api.denied("codex_queue", task(THREAD, "wrong", "job-1"));
@@ -224,7 +230,7 @@ fn local_queue_requires_alias_retries_missing_binary_and_never_duplicates() {
     assert_eq!(receipt, json!({"receipt":"job-1","delivery":"queued"}));
     fs::remove_file(d.path("codex")).unwrap();
     assert_eq!(api.ok("codex_queue", args), receipt);
-    api.denied("codex_queue", send("other", "job-1"));
+    api.denied("codex_queue", task("wiki", "other", "job-1"));
     assert_eq!(
         fs::read_to_string(d.path("calls")).unwrap(),
         format!("queue\n--thread\n{THREAD}\n--message\n다음 작업\n")
@@ -237,9 +243,9 @@ fn legacy_korean_receipt_survives_restart() {
     let db = rusqlite::Connection::open(d.path("local-queue.sqlite")).unwrap();
     db.execute_batch("CREATE TABLE requests(id TEXT PRIMARY KEY, receipt TEXT, digest TEXT, created REAL, delivery TEXT);
     INSERT INTO requests VALUES ('one','one','04e156c03a5a834564794900728f818fcd519f4f26f0add11227e74d5e41684b',unixepoch(),'queued')").unwrap();
-    let api = d.launch(json!({"wiki":THREAD}), "queue");
+    let api = d.launch(Mode::Queue, &json!({"wiki":THREAD}));
     assert_eq!(
-        api.ok("codex_queue", send("후속 작업 확인 😀", "two")),
+        api.ok("codex_queue", task("wiki", "후속 작업 확인 😀", "two")),
         json!({"receipt":"one","delivery":"queued"})
     );
 }
@@ -249,7 +255,7 @@ fn isolated_herdr_filters_shells_and_round_trips_korean() {
     for (kind, binary, prefix) in [("codex", "codex", ""), ("cursor", "cursor-agent", "lab_")] {
         let mut s = Isolated::new(kind, binary);
         s.cfg["tool_prefix"] = json!(prefix.trim_end_matches('_'));
-        let api = s.d.start(s.cfg.clone());
+        let api = s.d.launch(Mode::Local, &s.cfg);
         let read = format!("{prefix}read");
         assert_eq!(
             api.ok(&format!("{prefix}status"), json!({}))["agents"],
@@ -259,16 +265,16 @@ fn isolated_herdr_filters_shells_and_round_trips_korean() {
         reply(&api, &read, "agent online");
         for id in ["a", "b"] {
             assert_eq!(
-                api.ok(&format!("{prefix}send"), send("안녕", id)),
+                api.ok(&format!("{prefix}send"), task("wiki", "안녕", id)),
                 json!({"receipt":"a","delivery":"submitted"})
             );
         }
         reply(&api, &read, "reply 1: 안녕");
-        api.ok(&format!("{prefix}send"), send("next", "next"));
+        api.ok(&format!("{prefix}send"), task("wiki", "next", "next"));
         reply(&api, &read, "reply 2: next");
         let shell = serde_json::from_str::<Value>(&s.run(&["agent", "get", "hidden"])).unwrap();
         s.cfg["agents"]["wiki"] = shell["result"]["agent"]["terminal_id"].clone();
-        s.d.start(s.cfg.clone())
+        s.d.launch(Mode::Local, &s.cfg)
             .denied(&read, json!({"agent":"wiki"}));
     }
 }
@@ -279,7 +285,7 @@ fn live_discovery_tracks_new_and_closed_agents_without_restart() {
     s.cfg["discovery"] = json!("read");
     s.cfg["agents"] = json!({});
     s.cfg["writable"] = json!([]);
-    let api = s.d.start(s.cfg.clone());
+    let api = s.d.launch(Mode::Local, &s.cfg);
     let states = || {
         api.ok("status", json!({}))["agents"]
             .as_object()
@@ -313,7 +319,7 @@ fn codex_resume_changes_destination_and_never_types_into_shell() {
     s.cfg["session_send"] = json!(["codex"]);
     fs::rename(s.d.path("codex"), s.d.path("running-agent")).unwrap();
     s.d.codex();
-    let api = s.d.start(s.cfg.clone());
+    let api = s.d.launch(Mode::Local, &s.cfg);
     let available = || api.ok("status", json!({}))["sendable"].clone();
     assert_eq!(available(), json!([]));
     let mut old = String::new();
@@ -354,10 +360,10 @@ fn a_manual_read_only_tab_blocks_automatic_delivery_to_its_duplicate() {
     d.listing(json!([a, b]));
     let mut cfg = auto();
     cfg["agents"] = json!({"manual":"t1"});
-    let api = d.start(cfg);
+    let api = d.launch(Mode::Local, &cfg);
     assert_eq!(api.ok("status", json!({}))["sendable"], json!([]));
     api.ok("read", json!({"agent":"manual"}));
-    api.denied("send", send("wrong", "one"));
+    api.denied("send", task("wiki", "wrong", "one"));
     assert!(!d.path("calls").exists());
 }
 
@@ -370,7 +376,8 @@ fn active_codex_accepts_queued_followups() {
     a["agent_status"] = json!("working");
     d.listing(json!([a]));
     assert_eq!(
-        d.start(auto()).ok("send", send("next", "one"))["delivery"],
+        d.launch(Mode::Local, &auto())
+            .ok("send", task("wiki", "next", "one"))["delivery"],
         "queued"
     );
 }

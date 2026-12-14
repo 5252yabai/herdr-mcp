@@ -3,9 +3,6 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::blocking::Response;
 use sha2::{Digest, Sha256};
 
-fn remote(d: &Fixture) -> Api {
-    d.launch(auto(), "remote")
-}
 fn cli(d: &Fixture, args: &[&str]) -> String {
     let out = d.command().arg("remote").args(args).output().unwrap();
     assert!(out.status.success());
@@ -76,7 +73,7 @@ fn refresh(client: &str, t: &Value) -> Value {
 #[test]
 fn resource_and_authorization_metadata_and_missing_tokens() {
     let d = Fixture::new();
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     for token in ["", "wrong"] {
         let req = api.post("/mcp");
         let req = if token.is_empty() {
@@ -116,7 +113,7 @@ fn resource_and_authorization_metadata_and_missing_tokens() {
 #[test]
 fn only_oauth_tokens_authorize_the_forwarded_mcp_endpoint() {
     let d = Fixture::new();
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let queue_key = fs::read_to_string(d.path("local-queue.secret")).unwrap();
     let list = |path: &str| {
         api.request(path, "tools/list", json!({}))
@@ -154,7 +151,7 @@ fn only_oauth_tokens_authorize_the_forwarded_mcp_endpoint() {
 #[test]
 fn authorization_code_is_bound_to_pkce_resource_and_single_use() {
     let d = Fixture::new();
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let data = grant(&d, &api, CLIENT, "read");
     for (field, wrong) in [
         ("code_verifier", "b".repeat(64)),
@@ -172,7 +169,7 @@ fn authorization_code_is_bound_to_pkce_resource_and_single_use() {
 #[test]
 fn exact_callback_rotating_refresh_and_revocation_across_restart() {
     let d = Fixture::new();
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let register = |url: &str| {
         api.post("/register")
             .json(&json!({"redirect_uris":[url],"token_endpoint_auth_method":"none"}))
@@ -186,7 +183,7 @@ fn exact_callback_rotating_refresh_and_revocation_across_restart() {
     assert_eq!(original["scope"], "read send");
     let req = refresh(client, &original);
     drop(api);
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let next = tokens(&api, &req);
     assert_eq!(next["scope"], "read send");
     assert_eq!(exchange(&api, &req).status(), 400);
@@ -207,7 +204,7 @@ fn exact_callback_rotating_refresh_and_revocation_across_restart() {
 #[test]
 fn new_consent_revokes_old_tokens_and_unexchanged_codes() {
     let d = Fixture::new();
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let old = tokens(&api, &grant(&d, &api, CLIENT, "read send"));
     let delayed = grant(&d, &api, CLIENT, "read send");
     let latest = tokens(&api, &grant(&d, &api, CLIENT, ""));
@@ -230,7 +227,7 @@ fn successful_refresh_restarts_ninety_days_but_access_still_expires_in_fifteen_m
     let d = Fixture::new();
     let clock = |seconds: u64| d.write("clock", (1800000000 + seconds).to_string());
     clock(0);
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let original = tokens(&api, &grant(&d, &api, CLIENT, "read"));
     assert_eq!(original["expires_in"], 900);
     clock(900);
@@ -303,7 +300,7 @@ fn python_grants_survive_upgrade() {
         )
         .unwrap();
     }
-    let mut api = remote(&d);
+    let mut api = d.launch(Mode::Remote, &auto());
     let t = tokens(
         &api,
         &refresh("legacy", &json!({"refresh_token":"fixture"})),
@@ -321,7 +318,7 @@ fn real_herdr_requires_write_scope_even_for_writable_agent() {
     let mut s = Isolated::new("codex", "codex");
     s.cfg["session_send"] = json!(["codex"]);
     s.cfg["discovery"] = json!("read");
-    let mut api = s.d.launch(s.cfg.clone(), "remote");
+    let mut api = s.d.launch(Mode::Remote, &s.cfg);
     let read = tokens(&api, &grant(&s.d, &api, CLIENT, "read"));
     api.bearer = Some(read["access_token"].as_str().unwrap().into());
     assert_eq!(api.ok("status", json!({}))["sendable"], json!([]));
@@ -329,12 +326,15 @@ fn real_herdr_requires_write_scope_even_for_writable_agent() {
         api.ok("overview", json!({}))["agents"]["wiki"]["sendable"],
         false
     );
-    api.denied("send", send("blocked", "a"));
+    api.denied("send", task("wiki", "blocked", "a"));
     let screen = api.ok("read", json!({"agent":"wiki"}));
     assert_eq!(screen["screen"], "agent online");
     let send_token = tokens(&api, &grant(&s.d, &api, CLIENT, "read send"));
     api.bearer = Some(send_token["access_token"].as_str().unwrap().into());
-    assert_eq!(api.ok("send", send("ok", "b"))["delivery"], "submitted");
+    assert_eq!(
+        api.ok("send", task("wiki", "ok", "b"))["delivery"],
+        "submitted"
+    );
     reply(&api, "read", "reply 1: ok");
     assert_eq!(api.ok("result", json!({}))["delivery"], "submitted");
     let read = tokens(&api, &grant(&s.d, &api, CLIENT, "read"));
@@ -347,17 +347,17 @@ fn oauth_and_direct_receipts_stay_separate_without_double_delivery() {
     let d = Fixture::new();
     d.fake("codex");
     d.codex();
-    let local = d.start(auto());
-    let mut oauth = remote(&d);
+    let local = d.launch(Mode::Local, &auto());
+    let mut oauth = d.launch(Mode::Remote, &auto());
     let grant = tokens(&oauth, &grant(&d, &oauth, CLIENT, "read send"));
     oauth.bearer = Some(grant["access_token"].as_str().unwrap().into());
-    oauth.ok("send", send("first", "remote"));
-    local.ok("send", send("second", "local"));
+    oauth.ok("send", task("wiki", "first", "remote"));
+    local.ok("send", task("wiki", "second", "local"));
     assert_eq!(oauth.ok("result", json!({}))["receipt"], "remote");
     assert_eq!(local.ok("result", json!({}))["receipt"], "local");
     oauth.denied("result", json!({"request_id":"local"}));
     local.denied("result", json!({"request_id":"remote"}));
-    oauth.denied("send", send("second", "replay"));
+    oauth.denied("send", task("wiki", "second", "replay"));
     assert_eq!(
         fs::read_to_string(d.path("calls"))
             .unwrap()
@@ -373,7 +373,7 @@ fn registered_client_tracks_repeated_refresh_across_restart_without_scope_escala
     let d = Fixture::new();
     let day = |n: u64| d.write("clock", (1_800_000_000 + n * 86_400).to_string());
     day(0);
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let registration: Value = api
         .post("/register")
         .json(&json!({"redirect_uris":[CALLBACK],"token_endpoint_auth_method":"none"}))
@@ -393,7 +393,7 @@ fn registered_client_tracks_repeated_refresh_across_restart_without_scope_escala
     drop(api);
 
     day(178);
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let mut invalid = refresh(client, &next);
     invalid["scope"] = json!("read send");
     assert_eq!(exchange(&api, &invalid).status(), 400);
@@ -403,7 +403,7 @@ fn registered_client_tracks_repeated_refresh_across_restart_without_scope_escala
     drop(api);
 
     day(267);
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     day(268);
     let expired = exchange(&api, &refresh(client, &last));
     assert_eq!(expired.status(), 400);
@@ -413,14 +413,14 @@ fn registered_client_tracks_repeated_refresh_across_restart_without_scope_escala
 #[test]
 fn rotating_the_default_key_preserves_queue_and_oauth_access() {
     let d = Fixture::new();
-    let api = remote(&d);
+    let api = d.launch(Mode::Remote, &auto());
     let token = tokens(&api, &grant(&d, &api, CLIENT, "read send"));
     drop(api);
-    let old_path = d.start(auto()).path;
-    let queue_path = d.launch(json!({"docs":THREAD}), "queue").path;
+    let old_path = d.launch(Mode::Local, &auto()).path;
+    let queue_path = d.launch(Mode::Queue, &json!({"docs":THREAD})).path;
     assert!(d.command().arg("rotate").status().unwrap().success());
 
-    let local = d.start(auto());
+    let local = d.launch(Mode::Local, &auto());
     assert_eq!(
         local
             .request(&old_path, "tools/list", json!({}))
@@ -430,10 +430,10 @@ fn rotating_the_default_key_preserves_queue_and_oauth_access() {
         404
     );
     assert!(!local.tools().is_empty());
-    let queue = d.launch(json!({"docs":THREAD}), "queue");
+    let queue = d.launch(Mode::Queue, &json!({"docs":THREAD}));
     assert_eq!(queue.path, queue_path);
     assert!(queue.tools().iter().any(|name| name == "codex_queue"));
-    let mut api = remote(&d);
+    let mut api = d.launch(Mode::Remote, &auto());
     api.bearer = Some(token["access_token"].as_str().unwrap().into());
     assert_eq!(
         api.tools(),
