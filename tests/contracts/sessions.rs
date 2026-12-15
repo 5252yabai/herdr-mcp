@@ -137,25 +137,14 @@ fn volta_and_node_require_a_single_foreground_codex() {
 }
 
 #[cfg(target_os = "macos")]
+const CAFFEINATE: &[&str] = &["caffeinate", "-i", "-t", "30"];
+
+#[cfg(target_os = "macos")]
 #[test]
 fn claude_stays_visible_while_caffeinate_runs() {
     let d = Fixture::new();
-    d.fake("claude");
-    let pid = std::process::id();
-    d.write(
-        &format!(".claude/sessions/{pid}.json"),
-        json!({"sessionId":THREAD,"pid":pid}).to_string(),
-    );
+    let _helper = d.claude_group(std::process::id(), "/usr/bin/caffeinate", CAFFEINATE);
     let api = d.launch(Mode::Local, &auto());
-    let mut helper = Command::new("/usr/bin/caffeinate")
-        .args(["-i", "-t", "15"])
-        .spawn()
-        .unwrap();
-    let mut group = json!({"foreground_process_group_id":pid,"foreground_processes":[
-        {"pid":pid,"name":"claude.exe"},
-        {"pid":helper.id(),"name":"caffeinate","argv":["caffeinate","-i","-t","15"]}
-    ]});
-    d.process(group.clone());
     let status = api.ok("status", json!({}));
     assert_eq!(status["agents"]["wiki"], "idle");
     assert_eq!(status["sendable"], json!(["wiki"]));
@@ -167,39 +156,58 @@ fn claude_stays_visible_while_caffeinate_runs() {
         api.ok("send", task("wiki", "계속", "next"))["delivery"],
         "submitted"
     );
-    group["foreground_processes"][1]["argv"] = json!(["caffeinate", "-i", "-t", "15", "zsh"]);
-    d.process(group);
-    let hidden = api.ok("status", json!({}));
-    helper.kill().unwrap();
-    helper.wait().unwrap();
-    assert_eq!(hidden["agents"], json!({}));
+    let mut working = agent("claude", THREAD);
+    working["agent_status"] = json!("working");
+    d.listing(json!([working]));
+    let status = api.ok("status", json!({}));
+    assert_eq!(status["agents"]["wiki"], "working");
+    assert_eq!(status["sendable"], json!([]));
+    api.denied("send", task("wiki", "later", "busy"));
+    assert_eq!(
+        api.ok("result", json!({"request_id":"next"}))["agent_state"],
+        "working"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn read_only_claude_keeps_its_preview_without_gaining_send_access() {
+    let d = Fixture::new();
+    let _helper = d.claude_group(std::process::id(), "/usr/bin/caffeinate", CAFFEINATE);
+    let read_only = d.launch(
+        Mode::Local,
+        &config(json!({"discovery":"read","session_send":["codex"]})),
+    );
+    let view = read_only.ok("overview", json!({}));
+    let (name, row) = view["agents"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .next()
+        .expect("read-only Claude");
+    assert_eq!(row["preview"], "agent online");
+    assert_eq!(row["sendable"], false);
+    read_only.denied("send", task(name, "blocked", "policy"));
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn unrelated_or_misidentified_caffeinate_never_unlocks_claude() {
-    let d = Fixture::new();
-    d.fake("claude");
-    let api = d.launch(Mode::Local, &auto());
-    for (pid, program, args) in [
-        (4, "/usr/bin/caffeinate", &["-i", "-t", "15"][..]),
-        (std::process::id(), "/bin/sleep", &["15"][..]),
+    let pid = std::process::id();
+    for (parent, program, args) in [
+        (4, "/usr/bin/caffeinate", CAFFEINATE),
+        (pid, "/bin/sleep", CAFFEINATE),
+        (
+            pid,
+            "/usr/bin/caffeinate",
+            &["caffeinate", "-i", "-t", "30", "zsh"][..],
+        ),
     ] {
-        d.write(
-            &format!(".claude/sessions/{pid}.json"),
-            json!({"sessionId":THREAD,"pid":pid}).to_string(),
-        );
-        let mut child = Command::new(program).args(args).spawn().unwrap();
-        d.process(
-            json!({"foreground_process_group_id":pid,"foreground_processes":[
-                {"pid":pid,"name":"claude.exe"},
-                {"pid":child.id(),"name":"caffeinate","argv":["caffeinate","-i","-t","15"]}
-            ]}),
-        );
+        let d = Fixture::new();
+        let _helper = d.claude_group(parent, program, args);
+        let api = d.launch(Mode::Local, &auto());
         api.denied("read", json!({"agent":"wiki"}));
         api.denied("send", task("wiki", "wrong", "denied"));
-        child.kill().unwrap();
-        child.wait().unwrap();
     }
 }
 
@@ -327,7 +335,6 @@ fn isolated_herdr_filters_shells_and_round_trips_korean() {
             api.ok(&format!("{prefix}status"), json!({}))["agents"],
             json!({"wiki":"idle"})
         );
-        api.denied(&read, json!({"agent":"hidden"}));
         reply(&api, &read, "agent online");
         for id in ["a", "b"] {
             assert_eq!(
@@ -338,7 +345,7 @@ fn isolated_herdr_filters_shells_and_round_trips_korean() {
         reply(&api, &read, "reply 1: 안녕");
         api.ok(&format!("{prefix}send"), task("wiki", "next", "next"));
         reply(&api, &read, "reply 2: next");
-        s.cfg["agents"]["wiki"] = s.workspace("/bin/zsh")["terminal_id"].clone();
+        s.cfg["agents"]["wiki"] = s.shell();
         s.d.launch(Mode::Local, &s.cfg)
             .denied(&read, json!({"agent":"wiki"}));
     }

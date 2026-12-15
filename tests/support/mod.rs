@@ -247,6 +247,28 @@ case "$3 $4" in
 esac"#,
         );
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn claude_group(&self, pid: u32, program: &str, args: &[&str]) -> impl Drop {
+        self.fake("claude");
+        self.write(
+            &format!(".claude/sessions/{pid}.json"),
+            json!({"sessionId":THREAD,"pid":pid}).to_string(),
+        );
+        let mut helper = Command::new(program);
+        if program == "/bin/sleep" {
+            helper.arg("30");
+        } else {
+            helper.args(["-i", "-t", "30"]);
+        }
+        let child = Process(helper.spawn().unwrap());
+        self.process(
+            json!({"foreground_process_group_id":pid,"foreground_processes":[
+                {"pid":pid,"name":"claude.exe"},
+                {"pid":child.0.id(),"name":"caffeinate","argv":args}
+            ]}),
+        );
+        child
+    }
     pub(super) fn codex(&self) {
         self.script("codex", r#"printf '%s\n' "$@" >> calls"#)
     }
@@ -343,7 +365,7 @@ int main(void) {
         );
         String::from_utf8(out.stdout).unwrap()
     }
-    pub(super) fn workspace(&self, program: &str) -> Value {
+    fn workspace(&self, program: &str) -> Value {
         let text = self.run(&[
             "workspace",
             "create",
@@ -352,6 +374,20 @@ int main(void) {
             &format!("TEST_PROGRAM={program}"),
         ]);
         serde_json::from_str::<Value>(&text).unwrap()["result"]["root_pane"].take()
+    }
+    pub(super) fn shell(&self) -> Value {
+        let info = self.workspace("/bin/zsh");
+        let pane = info["pane_id"].as_str().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            let raw = self.run(&["pane", "process-info", "--pane", pane]);
+            let processes = serde_json::from_str::<Value>(&raw).unwrap();
+            if processes["result"]["process_info"]["foreground_processes"][0]["name"] == "zsh" {
+                return info["terminal_id"].clone();
+            }
+            assert!(std::time::Instant::now() < deadline, "shell not ready");
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
     pub(super) fn add(&self, kind: &str, binary: &str) -> Value {
         let info = self.workspace(self.d.path(binary).to_str().unwrap());

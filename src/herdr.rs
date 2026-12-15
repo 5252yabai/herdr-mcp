@@ -32,10 +32,13 @@ impl Agent {
         self.agent_status.as_deref().unwrap_or("")
     }
     fn thread(&self, cfg: &Config) -> Option<&str> {
+        self.reported_thread()
+            .filter(|_| cfg.session_send.iter().any(|k| k == self.kind()))
+    }
+    fn reported_thread(&self) -> Option<&str> {
         let s = &self.agent_session;
         let id = s["value"].as_str()?;
-        (cfg.session_send.iter().any(|k| k == self.kind())
-            && s["kind"] == "id"
+        (s["kind"] == "id"
             && s["source"] == format!("herdr:{}", self.kind())
             && s["agent"] == self.kind()
             && valid_thread(id))
@@ -130,13 +133,16 @@ impl Foreground {
     fn candidate(&self, info: &Agent, cfg: &Config) -> Option<&Process> {
         let children = &self.foreground_processes;
         let kind = info.kind();
-        let thread = info.thread(cfg);
-        if thread.is_none() || (kind != "claude" && children.len() == 1) {
-            return match children.as_slice() {
-                [p] => Some(p),
-                _ => None,
-            };
+        if let [only] = children.as_slice()
+            && (kind != "claude" || info.thread(cfg).is_none())
+        {
+            return Some(only);
         }
+        let thread = if kind == "claude" {
+            info.reported_thread()?
+        } else {
+            info.thread(cfg)?
+        };
         let group = self.foreground_process_group_id?;
         let mut matching = children
             .iter()
@@ -168,7 +174,7 @@ impl Foreground {
         if kind == "claude" {
             let path = std::env::home_dir()?.join(format!(".claude/sessions/{}.json", agent.pid));
             let session: Value = load(&path).ok()?;
-            if session["pid"] != agent.pid || session["sessionId"].as_str() != thread {
+            if session["pid"] != agent.pid || session["sessionId"].as_str() != Some(thread) {
                 return None;
             }
         }
