@@ -59,9 +59,6 @@ impl Fixture {
             .env("PATH", self.0.path())
             .current_dir(self.0.path())
             .stdin(Stdio::null());
-        if self.path("real").exists() {
-            c.env("HOME", std::env::home_dir().unwrap());
-        }
         if self.path("clock").exists() {
             c.env("HERDR_TEST_CLOCK", self.path("clock"));
         }
@@ -277,7 +274,7 @@ impl Isolated {
         let name = format!("mcp-{}", d.0.path().file_name().unwrap().to_string_lossy());
         let real = which::which("herdr").unwrap();
         std::os::unix::fs::symlink(&real, d.path("herdr")).unwrap();
-        d.write("real", "");
+        d.script("shell", r#"exec "$TEST_PROGRAM""#);
         d.write(
             "echo.c",
             r#"#include <stdio.h>
@@ -298,6 +295,9 @@ int main(void) {
         let server = Process(
             Command::new("herdr")
                 .args(["--session", &name, "server"])
+                .env("HOME", d.0.path())
+                .env("SHELL", d.path("shell"))
+                .current_dir(d.0.path())
                 .stderr(Stdio::null())
                 .stdout(Stdio::null())
                 .spawn()
@@ -322,24 +322,16 @@ int main(void) {
             }
             std::thread::sleep(Duration::from_millis(30));
         }
-        let info = s.add("safe", kind, binary);
+        let info = s.add(kind, binary);
         s.cfg["session"] = json!(s.name);
         s.cfg["agents"]["wiki"] = info["terminal_id"].clone();
         s.pane = info["pane_id"].as_str().unwrap().to_owned();
-        s.run(&["agent", "start", "hidden", "--no-focus", "--", "/bin/zsh"]);
-        for _ in 0..50 {
-            if s.run(&["agent", "read", "safe", "--source", "visible"])
-                .contains("agent online")
-            {
-                return s;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        panic!("isolated Herdr did not start")
+        s
     }
     fn cmd(&self) -> Command {
         let mut cmd = Command::new("herdr");
-        cmd.args(["--session", &self.name]);
+        cmd.args(["--session", &self.name])
+            .env("HOME", self.d.0.path());
         cmd
     }
     pub(super) fn run(&self, args: &[&str]) -> String {
@@ -351,20 +343,34 @@ int main(void) {
         );
         String::from_utf8(out.stdout).unwrap()
     }
-    pub(super) fn add(&self, alias: &str, kind: &str, binary: &str) -> Value {
+    pub(super) fn workspace(&self, program: &str) -> Value {
         let text = self.run(&[
-            "agent",
-            "start",
-            alias,
+            "workspace",
+            "create",
             "--no-focus",
-            "--",
-            self.d.path(binary).to_str().unwrap(),
+            "--env",
+            &format!("TEST_PROGRAM={program}"),
         ]);
-        let info = serde_json::from_str::<Value>(&text).unwrap()["result"]["agent"].clone();
+        serde_json::from_str::<Value>(&text).unwrap()["result"]["root_pane"].take()
+    }
+    pub(super) fn add(&self, kind: &str, binary: &str) -> Value {
+        let info = self.workspace(self.d.path(binary).to_str().unwrap());
+        let pane = info["pane_id"].as_str().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while !self
+            .run(&["pane", "read", pane, "--source", "visible"])
+            .contains("agent online")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "isolated Herdr did not start"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
         self.run(&[
             "pane",
             "report-agent",
-            info["pane_id"].as_str().unwrap(),
+            pane,
             "--source",
             "fixture",
             "--agent",
@@ -398,14 +404,13 @@ int main(void) {
 }
 impl Drop for Isolated {
     fn drop(&mut self) {
-        let _ = self.cmd().args(["session", "stop"]).output();
+        let _ = self.cmd().args(["session", "stop", &self.name]).output();
         for _ in 0..50 {
             if self.server.0.try_wait().ok().flatten().is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.cmd().args(["session", "delete"]).output();
     }
 }
 pub(super) fn reply(api: &Api, tool: &str, text: &str) {

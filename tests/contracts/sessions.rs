@@ -338,8 +338,7 @@ fn isolated_herdr_filters_shells_and_round_trips_korean() {
         reply(&api, &read, "reply 1: 안녕");
         api.ok(&format!("{prefix}send"), task("wiki", "next", "next"));
         reply(&api, &read, "reply 2: next");
-        let shell = serde_json::from_str::<Value>(&s.run(&["agent", "get", "hidden"])).unwrap();
-        s.cfg["agents"]["wiki"] = shell["result"]["agent"]["terminal_id"].clone();
+        s.cfg["agents"]["wiki"] = s.workspace("/bin/zsh")["terminal_id"].clone();
         s.d.launch(Mode::Local, &s.cfg)
             .denied(&read, json!({"agent":"wiki"}));
     }
@@ -367,7 +366,7 @@ fn live_discovery_tracks_new_and_closed_agents_without_restart() {
         "agent online"
     );
     fs::copy(s.d.path("gemini"), s.d.path("claude")).unwrap();
-    let new = s.add("second", "claude", "claude");
+    let new = s.add("claude", "claude");
     let active = states();
     let extra = active.keys().find(|a| a.starts_with("claude-")).unwrap();
     assert_eq!(active.len(), 2);
