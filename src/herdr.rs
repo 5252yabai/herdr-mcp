@@ -52,6 +52,40 @@ struct Process {
 }
 
 impl Process {
+    #[cfg(target_os = "macos")]
+    fn is_claude_caffeinate(&self, parent: u64) -> bool {
+        let Some([_, idle, timeout, seconds]) = self.argv.as_deref() else {
+            return false;
+        };
+        if self.name != "caffeinate"
+            || idle != "-i"
+            || timeout != "-t"
+            || !seconds.parse::<u32>().is_ok_and(|s| s > 0)
+        {
+            return false;
+        }
+        let Ok(pid) = i32::try_from(self.pid) else {
+            return false;
+        };
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        if path.get(..len as usize) != Some(b"/usr/bin/caffeinate") {
+            return false;
+        }
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            ) == size
+                && u64::from(info.assume_init().pbi_ppid) == parent
+        }
+    }
+
     fn script(&self) -> Option<&Path> {
         self.argv
             .as_ref()?
@@ -121,10 +155,14 @@ impl Foreground {
         {
             return None;
         }
-        if children
-            .iter()
-            .any(|p| p.pid != group && p.pid != agent.pid && p.name != "node")
-        {
+        for p in children {
+            if p.pid == group || p.pid == agent.pid || p.name == "node" {
+                continue;
+            }
+            #[cfg(target_os = "macos")]
+            if kind == "claude" && p.is_claude_caffeinate(agent.pid) {
+                continue;
+            }
             return None;
         }
         if kind == "claude" {

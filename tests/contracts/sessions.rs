@@ -136,6 +136,73 @@ fn volta_and_node_require_a_single_foreground_codex() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_stays_visible_while_caffeinate_runs() {
+    let d = Fixture::new();
+    d.fake("claude");
+    let pid = std::process::id();
+    d.write(
+        &format!(".claude/sessions/{pid}.json"),
+        json!({"sessionId":THREAD,"pid":pid}).to_string(),
+    );
+    let api = d.launch(Mode::Local, &auto());
+    let mut helper = Command::new("/usr/bin/caffeinate")
+        .args(["-i", "-t", "15"])
+        .spawn()
+        .unwrap();
+    let mut group = json!({"foreground_process_group_id":pid,"foreground_processes":[
+        {"pid":pid,"name":"claude.exe"},
+        {"pid":helper.id(),"name":"caffeinate","argv":["caffeinate","-i","-t","15"]}
+    ]});
+    d.process(group.clone());
+    let status = api.ok("status", json!({}));
+    assert_eq!(status["agents"]["wiki"], "idle");
+    assert_eq!(status["sendable"], json!(["wiki"]));
+    assert_eq!(
+        api.ok("read", json!({"agent":"wiki"}))["screen"],
+        "agent online"
+    );
+    assert_eq!(
+        api.ok("send", task("wiki", "계속", "next"))["delivery"],
+        "submitted"
+    );
+    group["foreground_processes"][1]["argv"] = json!(["caffeinate", "-i", "-t", "15", "zsh"]);
+    d.process(group);
+    let hidden = api.ok("status", json!({}));
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    assert_eq!(hidden["agents"], json!({}));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unrelated_or_misidentified_caffeinate_never_unlocks_claude() {
+    let d = Fixture::new();
+    d.fake("claude");
+    let api = d.launch(Mode::Local, &auto());
+    for (pid, program, args) in [
+        (4, "/usr/bin/caffeinate", &["-i", "-t", "15"][..]),
+        (std::process::id(), "/bin/sleep", &["15"][..]),
+    ] {
+        d.write(
+            &format!(".claude/sessions/{pid}.json"),
+            json!({"sessionId":THREAD,"pid":pid}).to_string(),
+        );
+        let mut child = Command::new(program).args(args).spawn().unwrap();
+        d.process(
+            json!({"foreground_process_group_id":pid,"foreground_processes":[
+                {"pid":pid,"name":"claude.exe"},
+                {"pid":child.id(),"name":"caffeinate","argv":["caffeinate","-i","-t","15"]}
+            ]}),
+        );
+        api.denied("read", json!({"agent":"wiki"}));
+        api.denied("send", task("wiki", "wrong", "denied"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
 #[test]
 fn claude_requires_live_matching_session_and_idle_prompt() {
     let d = Fixture::new();
